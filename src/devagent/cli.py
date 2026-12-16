@@ -194,7 +194,12 @@ async def _handle_slash_command(
             task_list = [("coder", t.strip()) for t in raw_tasks.split("|") if t.strip()]
             console.print(f"[cyan]Running {len(task_list)} parallel subagents...[/cyan]")
             results = await run_parallel_specialists(
-                task_list, engine.provider, engine.registry, engine.ctx, use_worktree=True
+                task_list,
+                engine.provider,
+                engine.registry,
+                engine.ctx,
+                max_turns=25,
+                use_worktree=True,
             )
             for i, r in enumerate(results, 1):
                 console.print(f"\n[bold green]Worker {i}:[/bold green] {r.final_text[:300]}")
