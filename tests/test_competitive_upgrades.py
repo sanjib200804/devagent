@@ -74,3 +74,10 @@ async def test_sandbox_modes() -> None:
     full = PermissionManager(sandbox_mode="danger-full-access", auto_approve_all=False)
     assert await full.check(PermissionCategory.WRITE, "edit_file", "a.py") is True
     assert await full.check(PermissionCategory.EXECUTION, "execute_command", "ls") is True
+
+
+def test_keyring_store_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from devagent.security.keyring_store import get_secret
+
+    monkeypatch.setenv("DEVAGENT_TEST_KEY", "secret-123")
+    assert get_secret("DEVAGENT_TEST_KEY") == "secret-123"

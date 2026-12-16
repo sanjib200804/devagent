@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>devagent CLI — Interactive Documentation</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --surface-2: #1b2436;
+      --border: #263248;
+      --text: #e6edf7;
+      --muted: #93a4bd;
+      --accent: #38bdf8;
+      --accent-2: #a78bfa;
+      --green: #34d399;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #162238, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .container { max-width: 1040px; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; }
+    header {
+      text-align: center;
+      margin-bottom: 2.5rem;
+      animation: fadeUp 0.6s ease-out;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.25rem 0.75rem;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--accent);
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 0.9rem;
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      background: linear-gradient(90deg, #fff, var(--accent), var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 0.6rem;
+    }
+    header p { color: var(--muted); max-width: 650px; margin: 0 auto; }
+
+    /* Animated Terminal */
+    .terminal {
+      background: #070a10;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      margin-bottom: 2.2rem;
+      animation: fadeUp 0.8s ease-out;
+    }
+    .term-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0.75rem 1rem;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .dot { width: 11px; height: 11px; border-radius: 50%; }
+    .dot.r { background: #ef4444; }
+    .dot.y { background: #f59e0b; }
+    .dot.g { background: #10b981; }
+    .term-title { margin-left: 8px; font-size: 0.8rem; color: var(--muted); font-family: monospace; }
+    .term-body {
+      padding: 1.25rem;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 0.9rem;
+      min-height: 165px;
+      white-space: pre-wrap;
+    }
+    .cursor {
+      display: inline-block;
+      width: 8px;
+      height: 1.05em;
+      background: var(--accent);
+      vertical-align: text-bottom;
+      animation: blink 1s step-end infinite;
+    }
+
+    /* Interactive Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.5rem;
+    }
+    .tab-btn {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 0.6rem 1.1rem;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      transition: all 0.2s ease;
+    }
+    .tab-btn:hover { color: var(--text); border-color: var(--accent); }
+    .tab-btn.active {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(167, 139, 250, 0.2));
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .panel { display: none; animation: fadeUp 0.35s ease-out; }
+    .panel.active { display: block; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1rem;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .card:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.45); }
+    .card h3 { margin-bottom: 0.5rem; font-size: 1.08rem; color: #fff; }
+    .card p { color: var(--muted); font-size: 0.94rem; margin-bottom: 0.75rem; }
+
+    .code-wrap {
+      position: relative;
+      background: #090d14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 0.86rem;
+      overflow-x: auto;
+      color: #cbd5e1;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.25rem 0.55rem;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    .search-box {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.95rem;
+      margin-bottom: 1rem;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--accent); }
+
+    .cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0.85rem; }
+    .cmd-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.9rem 1rem;
+    }
+    .cmd-item code { color: var(--accent); font-weight: 600; font-size: 0.9rem; }
+    .cmd-item p { color: var(--muted); font-size: 0.85rem; margin-top: 0.35rem; }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes blink { 50% { opacity: 0; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <span class="badge">Python 3.11+ • Multi-Provider • MCP • Subagents</span>
+      <h1>devagent CLI Documentation</h1>
+      <p>Interactive guide to installing, configuring, and mastering your autonomous coding CLI agent.</p>
+    </header>
+
+    <div class="terminal">
+      <div class="term-bar">
+        <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+        <span class="term-title">devagent — interactive demo</span>
+      </div>
+      <div class="term-body" id="term-output"></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="install">1. Install</button>
+      <button class="tab-btn" data-tab="usage">2. CLI Usage</button>
+      <button class="tab-btn" data-tab="commands">3. Slash Commands</button>
+      <button class="tab-btn" data-tab="advanced">4. Advanced</button>
+    </div>
+
+    <section id="install" class="panel active">
+      <div class="card">
+        <h3>Install with pipx (Recommended)</h3>
+        <p>Installs <code>devagent</code> globally in an isolated environment.</p>
+        <div class="code-wrap"><button class="copy-btn">Copy</button>pipx install git+&lt;YOUR_REPO_URL&gt;</div>
+      </div>
+      <div class="card">
+        <h3>Local Development Setup</h3>
+        <p>Clone the repository and install with dev dependencies.</p>
+        <div class="code-wrap"><button class="copy-btn">Copy</button>python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"</div>
+      </div>
+      <div class="card">
+        <h3>Set Your API Key</h3>
+        <p>Export your provider key (Anthropic, Gemini, or OpenAI) and run <code>devagent</code>.</p>
+        <div class="code-wrap"><button class="copy-btn">Copy</button>$env:ANTHROPIC_API_KEY="sk-ant-..."
+devagent</div>
+      </div>
+    </section>
+
+    <section id="usage" class="panel">
+      <div class="card">
+        <h3>Interactive &amp; Headless Modes</h3>
+        <p>Run interactively, execute a single task, or emit JSON for CI/CD pipelines.</p>
+        <div class="code-wrap"><button class="copy-btn">Copy</button># Interactive TUI
+devagent
+
+# Single task with auto-approve
+devagent "Fix the login bug" --yes
+
+# Structured JSON output for CI/CD
+devagent --print "Summarize changes" --output-format json --yes</div>
+      </div>
+      <div class="card">
+        <h3>Sandboxing &amp; Git Worktrees</h3>
+        <p>Restrict permissions or isolate work in a dedicated git worktree branch.</p>
+        <div class="code-wrap"><button class="copy-btn">Copy</button>devagent --sandbox read-only "Audit this repo"
+devagent --worktree feature-auth</div>
+      </div>
+    </section>
+
+    <section id="commands" class="panel">
+      <input type="text" id="cmd-search" class="search-box" placeholder="Search commands (e.g. /mcp, /rewind, @file, !cmd)..." />
+      <div class="cmd-grid" id="cmd-grid"></div>
+    </section>
+
+    <section id="advanced" class="panel">
+      <div class="card">
+        <h3>Granular Permissions</h3>
+        <p>Control tools with <code>ToolName(pattern)</code> rules (<code>allow_rules</code>, <code>deny_rules</code>, <code>ask_rules</code>).</p>
+      </div>
+      <div class="card">
+        <h3>Lifecycle Hooks (<code>.devagent/hooks.yaml</code>)</h3>
+        <p>Run shell hooks on <code>session_start</code>, <code>pre_tool</code>, <code>post_edit</code>, <code>stop</code>, and <code>on_complete</code> with regex matchers and exit-code <code>2</code> veto.</p>
+      </div>
+      <div class="card">
+        <h3>Custom Subagents &amp; Parallel Fan-Out</h3>
+        <p>Add <code>.devagent/agents/&lt;name&gt;.md</code> with YAML frontmatter (<code>read_only: true/false</code>) and run specialists in parallel with worktree isolation.</p>
+      </div>
+      <div class="card">
+        <h3>Background Processes</h3>
+        <p>Agents can launch and monitor dev servers using <code>start_background_process</code>, <code>inspect_process</code>, and <code>terminate_process</code>.</p>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // Animated terminal typewriter
+    const termLines = [
+      "$ devagent --model claude",
+      "✓ Loaded .devagent/config.yaml",
+      "> @src/devagent/cli.py explain the /rewind command",
+      "✓ /rewind reverts the last file checkpoint and conversation turn.",
+      "> !pytest -q",
+      "55 passed, 3 skipped in 19.37s"
+    ];
+    const termEl = document.getElementById("term-output");
+    let lineIdx = 0, charIdx = 0, currentText = "";
+    function typeLoop() {
+      if (lineIdx >= termLines.length) {
+        setTimeout(() => { lineIdx = 0; charIdx = 0; currentText = ""; typeLoop(); }, 2500);
+        return;
+      }
+      const line = termLines[lineIdx];
+      if (charIdx < line.length) {
+        currentText += line[charIdx++];
+        termEl.innerHTML = currentText + '<span class="cursor"></span>';
+        setTimeout(typeLoop, 28);
+      } else {
+        currentText += "\n";
+        lineIdx++;
+        charIdx = 0;
+        termEl.innerHTML = currentText + '<span class="cursor"></span>';
+        setTimeout(typeLoop, 450);
+      }
+    }
+    typeLoop();
+
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    // Copy buttons
+    document.querySelectorAll(".copy-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const text = btn.parentElement.innerText.replace(/^Copy\s*/, "");
+        navigator.clipboard.writeText(text);
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = "Copy"), 1200);
+      });
+    });
+
+    // Searchable commands
+    const commands = [
+      ["/init", "Create a default .devagent/config.yaml"],
+      ["/model <alias>", "Switch active model"],
+      ["/plan | /execute", "Toggle planning vs execution mode"],
+      ["/mcp add <name> <target>", "Add stdio or HTTP MCP server"],
+      ["/mcp remove <name>", "Remove an MCP server"],
+      ["/diff", "Show current git diff"],
+      ["/undo", "Revert last file checkpoint"],
+      ["/rewind", "Revert last file checkpoint + conversation turn"],
+      ["/compact | /clear", "Compact or clear history"],
+      ["/resume <id>", "Resume a saved SQLite session"],
+      ["@path/to/file", "Attach file contents to prompt"],
+      ["!command", "Run shell command directly without LLM"],
+      ["Tab (on prompt)", "Add custom instruction/comment on permission"]
+    ];
+    const grid = document.getElementById("cmd-grid");
+    const renderCmds = (q = "") => {
+      grid.innerHTML = commands
+        .filter(([c, d]) => c.toLowerCase().includes(q) || d.toLowerCase().includes(q))
+        .map(([c, d]) => `<div class="cmd-item"><code>${c}</code><p>${d}</p></div>`)
+        .join("");
+    };
+    renderCmds();
+    document.getElementById("cmd-search").addEventListener("input", e => renderCmds(e.target.value.toLowerCase()));
+  </script>
+</body>
+</html>

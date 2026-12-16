@@ -133,12 +133,21 @@ async def prompt_permission(category: PermissionCategory, tool_name: str, summar
         def _enter(event: object) -> None:
             event.app.exit(result=options[idx][0])  # type: ignore[attr-defined]
 
+        @kb.add("tab")
+        def _tab(event: object) -> None:
+            event.app.exit(result="comment")  # type: ignore[attr-defined]
+
         app = Application(
             layout=Layout(Window(FormattedTextControl(_get_text))),
             key_bindings=kb,
             full_screen=False,
         )
         choice = await app.run_async()
+        if choice == "comment":
+            note = console.input("[dim]Comment/instruction: [/dim]").strip()
+            if note:
+                console.print(f"[dim]Note recorded: {note}[/dim]")
+            return False
         if choice == "always":
             return "always"
         return choice == "yes"

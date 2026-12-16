@@ -127,3 +127,27 @@ async def run_specialist(
                 stderr=asyncio.subprocess.PIPE,
             )
             await cleanup.wait()
+
+
+async def run_parallel_specialists(
+    tasks: list[tuple[str, str]],
+    provider: BaseProvider,
+    registry: ToolRegistry,
+    ctx: ToolContext,
+    max_turns: int = 12,
+    use_worktree: bool = True,
+) -> list[AgentResult]:
+    """Run multiple (role_name, task) specialists concurrently via asyncio.gather."""
+    coros = [
+        run_specialist(
+            role_name=role,
+            task=task,
+            provider=provider,
+            registry=registry,
+            ctx=ctx,
+            max_turns=max_turns,
+            use_worktree=use_worktree,
+        )
+        for role, task in tasks
+    ]
+    return list(await asyncio.gather(*coros))

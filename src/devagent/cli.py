@@ -150,7 +150,37 @@ async def _handle_slash_command(
             "\n".join(f"  - {s.name}: {s.description}" for s in skills) or "No skills found."
         )
     elif cmd == "/mcp":
-        console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
+        if len(parts) >= 3 and parts[1] == "add":
+            name = parts[2]
+            target = parts[3] if len(parts) > 3 else ""
+            if not target:
+                console.print("[red]Usage: /mcp add <name> <url_or_command> [args...][/red]")
+            else:
+                from devagent.providers.config import MCPServerConfig
+
+                if target.startswith(("http://", "https://")):
+                    cfg.mcp_servers[name] = MCPServerConfig(url=target, transport="http")
+                else:
+                    cfg.mcp_servers[name] = MCPServerConfig(command=target, args=parts[4:])
+                cfg_path = workspace / ".devagent" / "config.yaml"
+                cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+                raw = raw if isinstance(raw, dict) else {}
+                raw.setdefault("mcp_servers", {})[name] = cfg.mcp_servers[name].model_dump(exclude_none=True)
+                cfg_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+                console.print(f"[green]Added MCP server '{name}'.[/green]")
+        elif len(parts) >= 3 and parts[1] == "remove":
+            name = parts[2]
+            cfg.mcp_servers.pop(name, None)
+            cfg_path = workspace / ".devagent" / "config.yaml"
+            if cfg_path.is_file():
+                raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+                if isinstance(raw, dict) and isinstance(raw.get("mcp_servers"), dict):
+                    raw["mcp_servers"].pop(name, None)
+                    cfg_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+            console.print(f"[yellow]Removed MCP server '{name}'.[/yellow]")
+        else:
+            console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
     elif cmd == "/cost":
         render_usage(engine.total_usage)
     elif cmd == "/diff":
