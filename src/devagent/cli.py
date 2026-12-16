@@ -200,11 +200,15 @@ async def _handle_slash_command(
                 engine.provider,
                 engine.registry,
                 engine.ctx,
-                max_turns=25,
+                max_turns=40,
                 use_worktree=True,
             )
             for i, ((role, _), r) in enumerate(zip(task_list, results, strict=True), 1):
                 console.print(f"\n[bold green]Worker {i} [{role}]:[/bold green] {r.final_text[:300]}")
+                if "Reached maximum turn limit" in r.final_text:
+                    console.print(
+                        "[dim]Tip: Split large tasks with '|' or give a more specific file/scope.[/dim]"
+                    )
     elif cmd == "/diff":
         _, out = await run_git(["diff"], workspace)
         console.print(out or "(no diff)")
