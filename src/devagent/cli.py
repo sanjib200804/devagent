@@ -192,7 +192,9 @@ async def _handle_slash_command(
             from devagent.engine.subagents import run_parallel_specialists
 
             task_list = [("coder", t.strip()) for t in raw_tasks.split("|") if t.strip()]
-            console.print(f"[cyan]Running {len(task_list)} parallel subagents...[/cyan]")
+            console.print(f"[cyan]Running {len(task_list)} parallel subagents:[/cyan]")
+            for i, (role, t) in enumerate(task_list, 1):
+                console.print(f"  [dim]• Worker {i} [{role}]:[/dim] {t}")
             results = await run_parallel_specialists(
                 task_list,
                 engine.provider,
@@ -201,8 +203,8 @@ async def _handle_slash_command(
                 max_turns=25,
                 use_worktree=True,
             )
-            for i, r in enumerate(results, 1):
-                console.print(f"\n[bold green]Worker {i}:[/bold green] {r.final_text[:300]}")
+            for i, ((role, _), r) in enumerate(zip(task_list, results), 1):
+                console.print(f"\n[bold green]Worker {i} [{role}]:[/bold green] {r.final_text[:300]}")
     elif cmd == "/diff":
         _, out = await run_git(["diff"], workspace)
         console.print(out or "(no diff)")
