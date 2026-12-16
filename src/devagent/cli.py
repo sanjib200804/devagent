@@ -52,6 +52,7 @@ SLASH_COMMANDS = [
     "/agents",
     "/skills",
     "/mcp",
+    "/swarm",
     "/cost",
     "/diff",
     "/undo",
@@ -183,6 +184,20 @@ async def _handle_slash_command(
             console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
     elif cmd == "/cost":
         render_usage(engine.total_usage)
+    elif cmd == "/swarm":
+        raw_tasks = " ".join(parts[1:]).strip()
+        if not raw_tasks:
+            console.print("[red]Usage: /swarm <task1> | <task2> ...[/red]")
+        else:
+            from devagent.engine.subagents import run_parallel_specialists
+
+            task_list = [("coder", t.strip()) for t in raw_tasks.split("|") if t.strip()]
+            console.print(f"[cyan]Running {len(task_list)} parallel subagents...[/cyan]")
+            results = await run_parallel_specialists(
+                task_list, engine.provider, engine.registry, engine.ctx, use_worktree=True
+            )
+            for i, r in enumerate(results, 1):
+                console.print(f"\n[bold green]Worker {i}:[/bold green] {r.final_text[:300]}")
     elif cmd == "/diff":
         _, out = await run_git(["diff"], workspace)
         console.print(out or "(no diff)")

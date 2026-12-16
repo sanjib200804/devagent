@@ -81,3 +81,10 @@ def test_keyring_store_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("DEVAGENT_TEST_KEY", "secret-123")
     assert get_secret("DEVAGENT_TEST_KEY") == "secret-123"
+
+
+def test_os_sandbox_wrapper(tmp_path: Path) -> None:
+    from devagent.security.os_sandbox import wrap_sandboxed_command
+
+    argv = wrap_sandboxed_command("echo hi", tmp_path, "read-only")
+    assert isinstance(argv, list) and len(argv) >= 2
