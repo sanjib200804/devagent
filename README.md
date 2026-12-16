@@ -1,49 +1,67 @@
-# `devagent` CLI
+<div align="center">
 
-Production-grade autonomous coding CLI agent built with Python 3.11+, Typer, Rich, Prompt Toolkit, LiteLLM, Pydantic v2, Tree-sitter, and SQLite.
+# ⚡ `devagent` CLI
+
+[![Typing SVG](https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=22&pause=1000&color=38BDF8&center=true&vCenter=true&width=650&lines=Autonomous+Coding+CLI+Agent;Multi-Provider+via+LiteLLM+(Claude+%7C+Gemini+%7C+Local);Granular+Permissions+%2B+Hooks+%2B+MCP+%2B+Subagents)](https://github.com/sanjib200804/devagent)
+
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Tests](https://img.shields.io/badge/Tests-55%20Passed-10B981?style=for-the-badge&logo=pytest&logoColor=white)](#)
+[![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?style=for-the-badge&logo=ruff&logoColor=black)](#)
+[![Docs](https://img.shields.io/badge/Interactive%20Docs-Open%20HTML-A78BFA?style=for-the-badge)](docs/index.html)
+
+**Production-grade autonomous coding CLI agent** built with Python 3.11+, Typer, Rich, Prompt Toolkit, LiteLLM, Pydantic v2, Tree-sitter, and SQLite.
+
+</div>
 
 ---
 
-## 1. Installation
+## 🚀 Quick Start
 
-### Option A: Install with `pipx` (Recommended for end users)
 ```powershell
-pipx install git+<YOUR_REPO_URL>
+# 1. Install
+pipx install git+https://github.com/sanjib200804/devagent.git
+
+# 2. Set your API key
+$env:ANTHROPIC_API_KEY="sk-ant-..."
+
+# 3. Launch in any project
+devagent
 ```
 
-### Option B: Install with `pip`
+---
+
+## 📦 Installation Options
+
+<details>
+<summary><b>Click to expand Installation Methods (pipx / pip / Local Dev)</b></summary>
+
+### `pipx` (Recommended)
 ```powershell
-pip install git+<YOUR_REPO_URL>
+pipx install git+https://github.com/sanjib200804/devagent.git
 ```
 
-### Option C: Local Development Setup
+### `pip`
+```powershell
+pip install git+https://github.com/sanjib200804/devagent.git
+```
+
+### Local Development
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
 ```
 
----
-
-## 2. Quick Start
-
-1. **Set an API key** for your preferred provider:
-   ```powershell
-   $env:ANTHROPIC_API_KEY="sk-ant-..."
-   # or
-   $env:GEMINI_API_KEY="AIza..."
-   # or
-   $env:OPENAI_API_KEY="sk-..."
-   ```
-2. **Launch `devagent`** inside any project directory:
-   ```powershell
-   devagent
-   ```
-3. Run `/init` inside the prompt (or create `.devagent/config.yaml`) to configure your default model.
+</details>
 
 ---
 
-## 3. Configuration (`.devagent/config.yaml`)
+## ⚙️ Configuration (`.devagent/config.yaml`)
+
+<details>
+<summary><b>Click to expand Multi-Provider YAML Config</b></summary>
+
+Run `/init` inside `devagent` or create `.devagent/config.yaml`:
 
 ```yaml
 default_model: claude
@@ -62,19 +80,18 @@ models:
     base_url: http://localhost:8000/v1
 ```
 
+</details>
+
 ---
 
-## 4. CLI Usage & Flags
+## 💻 CLI Usage & Flags
 
 ```powershell
-# Interactive mode
+# Interactive TUI
 devagent
 
-# Run a single task and exit
+# Single task with auto-approve
 devagent "Fix the login bug" --yes
-
-# Headless print mode (great for scripts)
-devagent --print "Explain this repository"
 
 # Structured JSON output for CI/CD
 devagent --print "Summarize recent changes" --output-format json --yes
@@ -85,7 +102,7 @@ devagent --sandbox read-only "Audit this codebase"
 # Run in an isolated git worktree branch
 devagent --worktree feature-auth
 
-# Switch model or resume a previous session
+# Switch model or resume session
 devagent --model gemini
 devagent --continue
 devagent --resume <SESSION_ID>
@@ -93,14 +110,15 @@ devagent --resume <SESSION_ID>
 
 ---
 
-## 5. Interactive Commands & Shortcuts
+## ⌨️ Interactive Shortcuts & Slash Commands
 
-### Shortcuts
-- **`@path/to/file`**: Attach file contents directly into your prompt.
-- **`!command`**: Run a shell command directly in your workspace without invoking the LLM.
-- **`Tab` (on permission prompt)**: Add a custom comment/instruction when denying a tool call.
+- **`@path/to/file`** — Attach file contents directly into your prompt
+- **`!command`** — Run a shell command directly without invoking the LLM
+- **`Tab`** *(on permission prompt)* — Add a custom comment/instruction when denying a tool call
 
-### Slash Commands
+<details>
+<summary><b>Click to view all Slash Commands</b></summary>
+
 | Command | Description |
 | :--- | :--- |
 | `/help` | Show available commands |
@@ -118,12 +136,15 @@ devagent --resume <SESSION_ID>
 | `/cost` | Show token usage and estimated cost |
 | `/exit` | Exit `devagent` |
 
+</details>
+
 ---
 
-## 6. Advanced Features
+## 🧠 Advanced Capabilities
 
-- **Granular Permissions:** Supports `allow_rules`, `deny_rules`, and `ask_rules` with `ToolName(pattern)` matching (e.g., `execute_command(pytest *)`, `edit_file(.env*)`).
-- **Lifecycle Hooks:** Configure shell hooks in `.devagent/hooks.yaml` or `~/.devagent/hooks.yaml` for `session_start`, `session_end`, `user_prompt_submit`, `pre_tool`, `post_edit`, `stop`, and `on_complete` with regex `matcher` filtering and exit-code `2` veto support.
-- **MCP Support:** Connects to both `stdio` and HTTP JSON-RPC MCP servers, with optional deferred schema loading.
-- **Custom Subagents:** Add `.devagent/agents/<name>.md` files with YAML frontmatter (`read_only: true/false`) to define project-specific specialist agents, or run specialists in parallel with git worktree isolation.
-- **Background Processes:** Start, inspect, and terminate long-running processes (e.g., dev servers) using `start_background_process`, `inspect_process`, and `terminate_process`.
+- **Granular Permissions:** `allow_rules`, `deny_rules`, and `ask_rules` with `ToolName(pattern)` matching (`execute_command(pytest *)`, `edit_file(.env*)`).
+- **Lifecycle Hooks:** Shell hooks in `.devagent/hooks.yaml` for `session_start`, `session_end`, `user_prompt_submit`, `pre_tool`, `post_edit`, `stop`, and `on_complete` with regex matchers and exit-code `2` veto.
+- **MCP Support:** Both `stdio` and HTTP JSON-RPC MCP servers, with optional deferred schema loading.
+- **Custom Subagents & Parallel Fan-Out:** Add `.devagent/agents/<name>.md` with YAML frontmatter (`read_only: true/false`) and run specialists concurrently with git worktree isolation.
+- **Background Processes:** Start, inspect, and terminate dev servers via `start_background_process`, `inspect_process`, and `terminate_process`.
+- **OS Keyring:** Optional secure secret storage via `keyring` with automatic environment-variable fallback.
