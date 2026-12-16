@@ -6,6 +6,7 @@ import asyncio
 import json
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, Field, create_model
 
 from devagent.providers.config import MCPServerConfig
@@ -62,9 +63,15 @@ class MCPClient:
         self.name = name
         self.config = config
         self._proc: asyncio.subprocess.Process | None = None
+        self._http: httpx.AsyncClient | None = None
+        self._url: str | None = getattr(config, "url", None)
         self._req_id = 0
 
     async def connect(self) -> None:
+        if self._url:
+            self._http = httpx.AsyncClient(timeout=15.0)
+            await self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
+            return
         self._proc = await asyncio.create_subprocess_exec(
             self.config.command,
             *self.config.args,
@@ -75,10 +82,19 @@ class MCPClient:
         await self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
 
     async def _rpc(self, method: str, params: dict[str, Any]) -> Any:
+        self._req_id += 1
+        req_obj = {"jsonrpc": "2.0", "id": self._req_id, "method": method, "params": params}
+        if self._http and self._url:
+            resp = await self._http.post(self._url, json=req_obj)
+            resp.raise_for_status()
+            data = resp.json()
+            if "error" in data:
+                raise RuntimeError(f"MCP error: {data['error']}")
+            return data.get("result", {})
+
         if not self._proc or not self._proc.stdin or not self._proc.stdout:
             raise RuntimeError(f"MCP server '{self.name}' is not connected.")
-        self._req_id += 1
-        payload = json.dumps({"jsonrpc": "2.0", "id": self._req_id, "method": method, "params": params})
+        payload = json.dumps(req_obj)
         self._proc.stdin.write((payload + "\n").encode("utf-8"))
         await self._proc.stdin.drain()
         line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=15.0)
@@ -96,13 +112,21 @@ class MCPClient:
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         return await self._rpc("tools/call", {"name": name, "arguments": arguments})
 
-    async def register_into(self, registry: ToolRegistry) -> int:
+    async def register_into(self, registry: ToolRegistry, defer_schemas: bool = False) -> int:
         tools = await self.list_tools()
         for t in tools:
-            registry.register(MCPToolWrapper(self.name, t, self))
+            tool_def = (
+                {"name": t["name"], "description": t.get("description", ""), "inputSchema": {}}
+                if defer_schemas
+                else t
+            )
+            registry.register(MCPToolWrapper(self.name, tool_def, self))
         return len(tools)
 
     async def close(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
         if self._proc and self._proc.returncode is None:
             self._proc.terminate()
             await self._proc.wait()

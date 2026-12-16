@@ -8,9 +8,10 @@ from pathlib import Path
 
 @dataclass
 class TurnCheckpoint:
-    """Snapshots of files before agent modification in a single turn."""
+    """Snapshots of files and conversation length before agent modification."""
 
     originals: dict[Path, str | None] = field(default_factory=dict)
+    history_len: int = 0
 
     def snapshot(self, path: Path) -> None:
         if path not in self.originals:

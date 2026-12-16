@@ -36,6 +36,8 @@ class GitStatusTool(BaseTool):
     read_only = True
 
     async def run(self, args: EmptyArgs, ctx: ToolContext) -> ToolOutput:
+        if not (ctx.workspace / ".git").exists():
+            return ToolOutput(content="Not a git repository (no .git directory).")
         code, out = await run_git(["status", "--short"], ctx.workspace)
         return ToolOutput(content=out or "(clean)", is_error=(code != 0))
 
@@ -53,6 +55,8 @@ class GitDiffTool(BaseTool):
     read_only = True
 
     async def run(self, args: GitDiffArgs, ctx: ToolContext) -> ToolOutput:
+        if not (ctx.workspace / ".git").exists():
+            return ToolOutput(content="Not a git repository (no .git directory).")
         cmd = ["diff"]
         if args.staged:
             cmd.append("--staged")

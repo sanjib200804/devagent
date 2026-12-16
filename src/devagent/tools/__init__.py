@@ -34,6 +34,7 @@ from devagent.tools.intelligence import (
     InspectProjectStructureTool,
     InspectSymbolsTool,
 )
+from devagent.tools.skill_tool import InstallSkillTool
 from devagent.tools.terminal import (
     ExecuteBuildTool,
     ExecuteCommandTool,
@@ -42,6 +43,7 @@ from devagent.tools.terminal import (
     ExecuteTestsTool,
     ExecuteTypecheckTool,
     InspectProcessTool,
+    StartBackgroundProcessTool,
     TerminateProcessTool,
 )
 from devagent.tools.web import FetchUrlTool, WebSearchTool
@@ -69,6 +71,7 @@ def build_default_registry() -> ToolRegistry:
         ExecuteTypecheckTool,
         ExecuteBuildTool,
         InspectProcessTool,
+        StartBackgroundProcessTool,
         TerminateProcessTool,
         GitStatusTool,
         GitDiffTool,
@@ -87,6 +90,7 @@ def build_default_registry() -> ToolRegistry:
         BuildRepoMapTool,
         InspectConfigurationTool,
         FindReferencesTool,
+        InstallSkillTool,
         FetchUrlTool,
         WebSearchTool,
     ):

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import yaml
+
 from devagent.engine.agent import AgentEngine, AgentResult
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.tools.base import ToolContext, ToolRegistry
@@ -34,6 +38,30 @@ SPECIALIST_ROLES: dict[str, tuple[str, bool]] = {
 }
 
 
+def load_custom_agents(workspace: Path) -> dict[str, tuple[str, bool]]:
+    """Load custom agent definitions from .devagent/agents/*.md."""
+    agents: dict[str, tuple[str, bool]] = {}
+    agents_dir = workspace / ".devagent" / "agents"
+    if not agents_dir.is_dir():
+        return agents
+    for md_file in agents_dir.glob("*.md"):
+        try:
+            raw = md_file.read_text(encoding="utf-8")
+            read_only = False
+            prompt = raw.strip()
+            if raw.startswith("---"):
+                parts = raw.split("---", 2)
+                if len(parts) == 3:
+                    meta = yaml.safe_load(parts[1]) or {}
+                    if isinstance(meta, dict):
+                        read_only = bool(meta.get("read_only", False))
+                    prompt = parts[2].strip()
+            agents[md_file.stem] = (prompt, read_only)
+        except OSError:
+            continue
+    return agents
+
+
 async def run_specialist(
     role_name: str,
     task: str,
@@ -42,10 +70,11 @@ async def run_specialist(
     ctx: ToolContext,
     max_turns: int = 12,
 ) -> AgentResult:
-    """Run a scoped specialist subagent and return its result."""
-    if role_name not in SPECIALIST_ROLES:
+    """Run a scoped specialist subagent (built-in or .devagent/agents/*.md) and return its result."""
+    roles = {**SPECIALIST_ROLES, **load_custom_agents(ctx.workspace)}
+    if role_name not in roles:
         raise ValueError(f"Unknown specialist role: {role_name}")
-    prompt_prefix, read_only_only = SPECIALIST_ROLES[role_name]
+    prompt_prefix, read_only_only = roles[role_name]
 
     scoped_registry = ToolRegistry()
     for tool in registry.list_tools():

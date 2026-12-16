@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from devagent.security.boundaries import validate_command
 from devagent.security.permissions import PermissionCategory
@@ -37,6 +38,14 @@ async def _run_shell(command: str, cwd: Path, timeout: float = 60.0) -> tuple[in
 class CommandArgs(BaseModel):
     command: str
     timeout: float = Field(default=60.0, gt=0, le=300)
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _normalize_timeout(cls, v: object) -> float:
+        val = float(v)  # type: ignore[arg-type]
+        if val > 300:
+            val = val / 1000.0 if val >= 1000 else 300.0
+        return min(max(val, 1.0), 300.0)
 
 
 class ExecuteCommandTool(BaseTool):
@@ -133,6 +142,29 @@ class ExecuteBuildTool(BaseTool):
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
         code, out = await _run_shell(args.command, ctx.workspace, args.timeout)
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
+
+
+class StartBackgroundProcessTool(BaseTool):
+    name = "start_background_process"
+    description = "Start a long-running command (e.g. dev server) in the background and return its PID."
+    args_schema = CommandArgs
+    permission = PermissionCategory.EXECUTION
+    read_only = False
+
+    async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
+        ok, reason = validate_command(args.command)
+        if not ok:
+            return ToolOutput(content=reason, is_error=True)
+        proc = subprocess.Popen(
+            args.command,
+            shell=True,
+            cwd=str(ctx.workspace),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        ctx.processes[proc.pid] = proc
+        return ToolOutput(content=f"Started background process PID={proc.pid} ({args.command})")
 
 
 class PidArgs(BaseModel):

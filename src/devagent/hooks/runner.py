@@ -3,17 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+HOOK_EVENTS = (
+    "session_start",
+    "session_end",
+    "user_prompt_submit",
+    "pre_tool",
+    "post_edit",
+    "stop",
+    "on_complete",
+)
+
 
 class HookRunner:
-    """Runs configured shell hooks on pre_tool, post_edit, and on_complete."""
+    """Runs configured shell hooks on lifecycle events with optional tool matchers and veto (exit 2)."""
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace
-        self.hooks: dict[str, list[str]] = {"pre_tool": [], "post_edit": [], "on_complete": []}
+        self.hooks: dict[str, list[dict[str, str]]] = {e: [] for e in HOOK_EVENTS}
         self._load()
 
     def _load(self) -> None:
@@ -29,19 +43,49 @@ class HookRunner:
                     for key in self.hooks:
                         cmds = data.get(key, [])
                         if isinstance(cmds, list):
-                            self.hooks[key].extend(str(c) for c in cmds)
+                            for item in cmds:
+                                if isinstance(item, dict) and "command" in item:
+                                    self.hooks[key].append(
+                                        {
+                                            "command": str(item["command"]),
+                                            "matcher": str(item.get("matcher", "")),
+                                        }
+                                    )
+                                else:
+                                    self.hooks[key].append({"command": str(item), "matcher": ""})
             except OSError:
                 continue
 
-    async def run_event(self, event: str) -> list[tuple[int, str]]:
-        """Execute all commands registered for event, returning [(exit_code, output)]."""
+    @staticmethod
+    def is_vetoed(results: list[tuple[int, str]]) -> bool:
+        """Return True if any hook returned exit code 2 (veto)."""
+        return any(code == 2 for code, _ in results)
+
+    async def run_event(
+        self,
+        event: str,
+        payload: dict[str, Any] | None = None,
+        tool_name: str = "",
+    ) -> list[tuple[int, str]]:
+        """Execute all matching commands registered for event, returning [(exit_code, output)]."""
         results: list[tuple[int, str]] = []
-        for cmd in self.hooks.get(event, []):
+        env = os.environ.copy()
+        env["DEVAGENT_HOOK_EVENT"] = event
+        if tool_name:
+            env["DEVAGENT_TOOL_NAME"] = tool_name
+        if payload is not None:
+            env["DEVAGENT_HOOK_PAYLOAD"] = json.dumps(payload, default=str)
+
+        for entry in self.hooks.get(event, []):
+            matcher = entry.get("matcher", "")
+            if matcher and tool_name and not re.search(matcher, tool_name):
+                continue
             proc = await asyncio.create_subprocess_shell(
-                cmd,
+                entry["command"],
                 cwd=str(self.workspace),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                env=env,
             )
             out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
             out = out_bytes.decode("utf-8", errors="replace") if out_bytes else ""

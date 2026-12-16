@@ -322,6 +322,12 @@ async def _run_async(
         text = user_input.strip()
         if not text:
             continue
+        if text.startswith("!"):
+            shell_cmd = text[1:].strip()
+            if shell_cmd:
+                proc = await asyncio.create_subprocess_shell(shell_cmd, cwd=str(workspace))
+                await proc.wait()
+            continue
         if text.startswith("/"):
             should_exit, session_id = await _handle_slash_command(
                 text, engine, cfg, store, session_id, workspace, checkpoints
