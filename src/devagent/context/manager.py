@@ -3,9 +3,33 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from devagent.providers.types import Message, Role
+
+
+@dataclass
+class TaskState:
+    """Persistent task progress preserved across context compaction."""
+
+    goal: str = ""
+    steps: list[str] = field(default_factory=list)
+    modified_files: list[str] = field(default_factory=list)
+
+    def record_modified(self, path: str) -> None:
+        if path not in self.modified_files:
+            self.modified_files.append(path)
+
+    def summary(self) -> str:
+        if not self.goal and not self.modified_files:
+            return ""
+        parts = []
+        if self.goal:
+            parts.append(f"Goal: {self.goal}")
+        if self.modified_files:
+            parts.append(f"Modified files: {', '.join(self.modified_files)}")
+        return "\n".join(parts)
 
 
 def discover_project_instructions(workspace: Path) -> str:

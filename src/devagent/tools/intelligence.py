@@ -195,6 +195,39 @@ class FindReferencesTool(BaseTool):
         return ToolOutput(content="\n".join(hits) if hits else "No references found.")
 
 
+class BuildRepoMapTool(BaseTool):
+    name = "build_repo_map"
+    description = "Build a concise map of entry points, test files, and key source modules."
+    args_schema = EmptyArgs
+    permission = PermissionCategory.READ
+    read_only = True
+
+    async def run(self, args: EmptyArgs, ctx: ToolContext) -> ToolOutput:
+        ws = ctx.workspace.resolve()
+        entry_points: list[str] = []
+        tests: list[str] = []
+        modules: list[str] = []
+        for dirpath, dirnames, filenames in os.walk(ws):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in {".git", ".venv", "node_modules", "__pycache__"}
+            )
+            for fname in sorted(filenames):
+                fp = Path(dirpath) / fname
+                rel = str(fp.relative_to(ws))
+                if fname in {"main.py", "app.py", "cli.py", "index.ts", "index.js", "main.go", "main.rs"}:
+                    entry_points.append(rel)
+                elif "test" in rel.lower():
+                    tests.append(rel)
+                elif fp.suffix in {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs"}:
+                    modules.append(rel)
+        sections = [
+            f"Entry points ({len(entry_points)}): {', '.join(entry_points[:10]) or 'none'}",
+            f"Tests ({len(tests)}): {', '.join(tests[:15]) or 'none'}",
+            f"Source modules ({len(modules)}): {', '.join(modules[:25]) or 'none'}",
+        ]
+        return ToolOutput(content="\n".join(sections))
+
+
 class InspectConfigurationTool(BaseTool):
     name = "inspect_configuration"
     description = "Discover project instruction and config files (AGENTS.md, CLAUDE.md, etc.)."

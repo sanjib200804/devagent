@@ -90,6 +90,8 @@ class AgentEngine:
             f"{mode_note}\n"
             "Be efficient: for repository overview questions, inspect the structure and key entry "
             "points (e.g. README, main, config) rather than reading every file.\n"
+            "For complex multi-file or unfamiliar-codebase tasks, proactively use delegate_subagent "
+            "(explorer, planner, coder, tester, debugger, reviewer) to offload focused subtasks.\n"
             "Always verify changes with real tools (tests, linters, git diff) before concluding."
         )
         return f"{base}\n\n{instructions}" if instructions else base

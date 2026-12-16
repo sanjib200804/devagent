@@ -24,6 +24,7 @@ from devagent.tools.git_tools import (
     GitStatusTool,
 )
 from devagent.tools.intelligence import (
+    BuildRepoMapTool,
     DetectFrameworkTool,
     DetectProjectTypeTool,
     FindReferencesTool,
@@ -77,11 +78,13 @@ def build_default_registry() -> ToolRegistry:
         GitCommitTool,
         GitRestoreTool,
         DetectProjectTypeTool,
-        DetectFrameworkTool,
+        BuildRepoMapTool,
+    DetectFrameworkTool,
         InspectDependenciesTool,
         InspectImportsTool,
         InspectSymbolsTool,
         InspectProjectStructureTool,
+        BuildRepoMapTool,
         InspectConfigurationTool,
         FindReferencesTool,
         FetchUrlTool,
