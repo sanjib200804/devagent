@@ -203,7 +203,7 @@ async def _handle_slash_command(
                 max_turns=25,
                 use_worktree=True,
             )
-            for i, ((role, _), r) in enumerate(zip(task_list, results), 1):
+            for i, ((role, _), r) in enumerate(zip(task_list, results, strict=True), 1):
                 console.print(f"\n[bold green]Worker {i} [{role}]:[/bold green] {r.final_text[:300]}")
     elif cmd == "/diff":
         _, out = await run_git(["diff"], workspace)
