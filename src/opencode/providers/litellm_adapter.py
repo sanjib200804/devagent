@@ -1,0 +1,220 @@
+"""Provider-independent LLM adapter using LiteLLM, plus MockProvider for testing."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from typing import Any
+
+import litellm
+
+from opencode.providers.config import ModelConfig
+from opencode.providers.registry import (
+    detect_capabilities,
+    resolve_base_url,
+    resolve_litellm_model,
+)
+from opencode.providers.types import (
+    LLMResponse,
+    Message,
+    ProviderCapabilities,
+    StreamChunk,
+    TokenUsage,
+    ToolCall,
+)
+
+litellm.suppress_debug_info = True
+
+
+class BaseProvider(ABC):
+    """Abstract base class for all LLM providers."""
+
+    @property
+    @abstractmethod
+    def capabilities(self) -> ProviderCapabilities: ...
+
+    @abstractmethod
+    async def complete(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse: ...
+
+    @abstractmethod
+    async def stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[StreamChunk]: ...
+
+    @abstractmethod
+    async def health_check(self) -> tuple[bool, str]: ...
+
+
+class LiteLLMAdapter(BaseProvider):
+    """Unified adapter powered by LiteLLM."""
+
+    def __init__(self, config: ModelConfig, max_retries: int = 3) -> None:
+        self.config = config
+        self.max_retries = max_retries
+        self._model_id = resolve_litellm_model(config)
+        self._base_url = resolve_base_url(config)
+        self._caps = detect_capabilities(config)
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        return self._caps
+
+    def _build_kwargs(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None,
+        stream: bool,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": self._model_id,
+            "messages": [m.to_litellm_dict() for m in messages],
+            "temperature": self.config.temperature,
+            "max_tokens": self.config.max_tokens,
+            "timeout": self.config.timeout,
+            "stream": stream,
+        }
+        if self.config.api_key:
+            kwargs["api_key"] = self.config.api_key
+        if self._base_url:
+            kwargs["api_base"] = self._base_url
+        if tools and self._caps.supports_tool_calling:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+        return kwargs
+
+    @staticmethod
+    def _parse_tool_calls(raw_calls: Any) -> list[ToolCall]:
+        if not raw_calls:
+            return []
+        parsed: list[ToolCall] = []
+        for idx, tc in enumerate(raw_calls):
+            fn = getattr(tc, "function", None) or (tc.get("function") if isinstance(tc, dict) else None)
+            if not fn:
+                continue
+            name = getattr(fn, "name", None) or (fn.get("name") if isinstance(fn, dict) else "")
+            raw_args = getattr(fn, "arguments", None) or (
+                fn.get("arguments") if isinstance(fn, dict) else "{}"
+            )
+            if isinstance(raw_args, str):
+                try:
+                    args = json.loads(raw_args) if raw_args.strip() else {}
+                except json.JSONDecodeError:
+                    args = {"_raw": raw_args}
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
+                args = {}
+            tc_id = getattr(tc, "id", None) or (tc.get("id") if isinstance(tc, dict) else f"call_{idx}")
+            parsed.append(ToolCall(id=str(tc_id), name=str(name), arguments=args))
+        return parsed
+
+    def _extract_usage(self, response: Any) -> TokenUsage:
+        usage = getattr(response, "usage", None)
+        prompt_t = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+        comp_t = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+        total_t = int(getattr(usage, "total_tokens", 0) or (prompt_t + comp_t)) if usage else 0
+        cost = 0.0
+        try:
+            cost = float(litellm.completion_cost(completion_response=response) or 0.0)
+        except Exception:
+            cost = 0.0
+        return TokenUsage(
+            prompt_tokens=prompt_t,
+            completion_tokens=comp_t,
+            total_tokens=total_t,
+            estimated_cost_usd=cost,
+        )
+
+    async def complete(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        kwargs = self._build_kwargs(messages, tools, stream=False)
+        last_err: Exception | None = None
+        for attempt in range(self.max_retries):
+            try:
+                resp = await litellm.acompletion(**kwargs)
+                choice = resp.choices[0]
+                msg = choice.message
+                return LLMResponse(
+                    content=getattr(msg, "content", None),
+                    tool_calls=self._parse_tool_calls(getattr(msg, "tool_calls", None)),
+                    finish_reason=getattr(choice, "finish_reason", None),
+                    usage=self._extract_usage(resp),
+                    model=self._model_id,
+                    raw_response=resp,
+                )
+            except Exception as exc:
+                last_err = exc
+                if attempt < self.max_retries - 1:
+                    await asyncio.sleep(min(2**attempt, 8))
+        raise RuntimeError(f"LLM completion failed after {self.max_retries} attempts: {last_err}")
+
+    async def stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[StreamChunk]:
+        kwargs = self._build_kwargs(messages, tools, stream=True)
+        resp = await litellm.acompletion(**kwargs)
+        async for chunk in resp:
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            delta = getattr(choice, "delta", None)
+            content = getattr(delta, "content", "") or "" if delta else ""
+            yield StreamChunk(
+                delta_content=content,
+                finish_reason=getattr(choice, "finish_reason", None),
+            )
+
+    async def health_check(self) -> tuple[bool, str]:
+        try:
+            resp = await self.complete([Message(role="user", content="ping")])
+            return True, f"OK ({resp.model})"
+        except Exception as exc:
+            return False, str(exc)
+
+
+class MockProvider(BaseProvider):
+    """Deterministic mock provider for unit, integration, and black-box tests."""
+
+    def __init__(self, responses: list[LLMResponse] | None = None) -> None:
+        self._responses = list(responses or [])
+        self.calls: list[list[Message]] = []
+        self._caps = ProviderCapabilities()
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        return self._caps
+
+    async def complete(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        self.calls.append(list(messages))
+        if not self._responses:
+            return LLMResponse(content="Done.", finish_reason="stop", model="mock/test")
+        return self._responses.pop(0)
+
+    async def stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[StreamChunk]:
+        resp = await self.complete(messages, tools)
+        if resp.content:
+            yield StreamChunk(delta_content=resp.content, finish_reason=resp.finish_reason)
+
+    async def health_check(self) -> tuple[bool, str]:
+        return True, "OK (mock)"

@@ -1,0 +1,250 @@
+"""OPENCODE CLI entrypoint, interactive REPL, and slash commands."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import typer
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import WordCompleter
+
+from opencode.engine.agent import AgentCallbacks, AgentEngine, AgentMode
+from opencode.engine.subagents import SPECIALIST_ROLES
+from opencode.memory.sessions import SessionStore
+from opencode.providers.config import OpenCodeConfig, load_config
+from opencode.providers.litellm_adapter import LiteLLMAdapter
+from opencode.security.permissions import PermissionManager
+from opencode.skills.loader import discover_skills
+from opencode.tools import ToolContext, build_default_registry
+from opencode.tools.git_tools import run_git
+from opencode.ui.terminal import (
+    console,
+    on_text,
+    on_tool_end,
+    on_tool_start,
+    prompt_permission,
+    render_banner,
+    render_usage,
+)
+
+app = typer.Typer(add_completion=False, help="OPENCODE CLI — Autonomous Coding Agent")
+
+SLASH_COMMANDS = [
+    "/help",
+    "/init",
+    "/model",
+    "/models",
+    "/provider",
+    "/config",
+    "/plan",
+    "/execute",
+    "/compact",
+    "/clear",
+    "/resume",
+    "/permissions",
+    "/agents",
+    "/skills",
+    "/mcp",
+    "/cost",
+    "/diff",
+    "/undo",
+    "/exit",
+]
+
+
+def _write_default_config(workspace: Path) -> Path:
+    cfg_path = workspace / ".opencode" / "config.yaml"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cfg_path.exists():
+        cfg_path.write_text(
+            """default_model: claude
+models:
+  claude:
+    provider: anthropic
+    model: claude-3-5-sonnet-20241022
+    api_key: ${ANTHROPIC_API_KEY}
+  gemini:
+    provider: gemini
+    model: gemini-2.5-flash
+    api_key: ${GEMINI_API_KEY}
+  openai:
+    provider: openai
+    model: gpt-4o
+    api_key: ${OPENAI_API_KEY}
+""",
+            encoding="utf-8",
+        )
+    return cfg_path
+
+
+async def _handle_slash_command(
+    cmd_line: str,
+    engine: AgentEngine,
+    cfg: OpenCodeConfig,
+    store: SessionStore,
+    session_id: str,
+    workspace: Path,
+) -> tuple[bool, str]:
+    """Handle a slash command. Returns (should_exit, current_session_id)."""
+    parts = cmd_line.strip().split(maxsplit=1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd == "/exit":
+        return True, session_id
+    if cmd == "/help":
+        console.print("Available commands: " + ", ".join(SLASH_COMMANDS))
+    elif cmd == "/init":
+        p = _write_default_config(workspace)
+        console.print(f"[green]Initialized config at {p}[/green]")
+    elif cmd == "/models":
+        for name, m in cfg.models.items():
+            console.print(f"  - [cyan]{name}[/cyan]: {m.provider}/{m.model}")
+    elif cmd == "/model":
+        if not arg:
+            console.print("Usage: /model <alias>")
+        else:
+            _, mcfg = cfg.get_model(arg)
+            engine.provider = LiteLLMAdapter(mcfg)
+            console.print(f"[green]Switched model to {arg} ({mcfg.provider}/{mcfg.model})[/green]")
+    elif cmd == "/provider":
+        console.print(f"Current provider: {engine.provider.capabilities}")
+    elif cmd == "/config":
+        console.print(cfg.model_dump(exclude={"models": {"__all__": {"api_key"}}}))
+    elif cmd == "/plan":
+        engine.mode = AgentMode.PLAN
+        console.print("[yellow]Switched to PLAN mode.[/yellow]")
+    elif cmd == "/execute":
+        engine.mode = AgentMode.EXECUTION
+        console.print("[green]Switched to EXECUTION mode.[/green]")
+    elif cmd == "/compact":
+        engine.history = engine.context_mgr.compact_messages(engine.history)
+        console.print("[dim]Context compacted.[/dim]")
+    elif cmd == "/clear":
+        engine.history.clear()
+        console.print("[dim]Conversation history cleared.[/dim]")
+    elif cmd == "/resume":
+        if not arg:
+            for s in store.list_sessions(10):
+                console.print(f"  {s.id} | {s.model_alias} | {s.updated_at}")
+        else:
+            engine.history = store.load_messages(arg)
+            session_id = arg
+            console.print(f"[green]Resumed session {arg} ({len(engine.history)} messages).[/green]")
+    elif cmd == "/permissions":
+        console.print(engine.ctx.permissions.auto_approve)
+    elif cmd == "/agents":
+        console.print("Specialists: " + ", ".join(SPECIALIST_ROLES.keys()))
+    elif cmd == "/skills":
+        skills = discover_skills(workspace)
+        console.print(
+            "\n".join(f"  - {s.name}: {s.description}" for s in skills) or "No skills found."
+        )
+    elif cmd == "/mcp":
+        console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
+    elif cmd == "/cost":
+        render_usage(engine.total_usage)
+    elif cmd == "/diff":
+        _, out = await run_git(["diff"], workspace)
+        console.print(out or "(no diff)")
+    elif cmd == "/undo":
+        _, out = await run_git(["checkout", "--", "."], workspace)
+        console.print(out or "[yellow]Reverted working tree changes.[/yellow]")
+    else:
+        console.print(f"[red]Unknown command: {cmd}[/red]")
+    return False, session_id
+
+
+async def _run_async(
+    prompt: str | None,
+    model: str | None,
+    continue_last: bool,
+    resume_id: str | None,
+    print_mode: bool,
+    yes: bool,
+    workspace: Path,
+) -> int:
+    cfg = load_config(workspace)
+    alias, mcfg = cfg.get_model(model)
+    provider = LiteLLMAdapter(mcfg)
+    registry = build_default_registry()
+    perms = PermissionManager(
+        auto_approve_read=cfg.auto_approve_read,
+        auto_approve_all=yes,
+        approval_callback=None if yes else prompt_permission,
+    )
+    ctx = ToolContext(workspace=workspace, permissions=perms)
+    callbacks = AgentCallbacks(on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end)
+    engine = AgentEngine(
+        provider=provider,
+        registry=registry,
+        ctx=ctx,
+        max_turns=cfg.max_turns,
+        callbacks=callbacks,
+    )
+    store = SessionStore()
+
+    session_id = ""
+    if resume_id:
+        engine.history = store.load_messages(resume_id)
+        session_id = resume_id
+    elif continue_last:
+        latest = store.get_latest_session(workspace)
+        if latest:
+            engine.history = store.load_messages(latest.id)
+            session_id = latest.id
+    if not session_id:
+        session_id = store.create_session(workspace, alias)
+
+    if prompt is not None:
+        res = await engine.run(prompt)
+        store.save_messages(session_id, engine.history)
+        if not print_mode:
+            render_usage(res.usage)
+        return 0 if not res.cancelled else 1
+
+    render_banner(alias, mcfg.provider, workspace)
+    completer = WordCompleter(SLASH_COMMANDS, ignore_case=True)
+    ps: PromptSession[str] = PromptSession(completer=completer)
+
+    while True:
+        try:
+            user_input = await ps.prompt_async("\n> ")
+        except (EOFError, KeyboardInterrupt):
+            break
+        text = user_input.strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            should_exit, session_id = await _handle_slash_command(
+                text, engine, cfg, store, session_id, workspace
+            )
+            if should_exit:
+                break
+            continue
+        res = await engine.run(text)
+        store.save_messages(session_id, engine.history)
+        render_usage(res.usage)
+
+    return 0
+
+
+@app.command()
+def main(
+    prompt: str | None = typer.Argument(None, help="Optional prompt for non-interactive execution."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Model alias from config."),
+    continue_last: bool = typer.Option(
+        False, "--continue", "-c", help="Continue latest workspace session."
+    ),
+    resume: str | None = typer.Option(None, "--resume", "-r", help="Resume session by ID."),
+    print_mode: bool = typer.Option(False, "--print", "-p", help="Print response and exit."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Auto-approve all tool permissions."),
+    workspace: Path | None = typer.Option(None, "--workspace", "-w", help="Workspace directory."),
+) -> None:
+    """OPENCODE CLI — Autonomous Coding Agent."""
+    ws = (workspace or Path(".")).resolve()
+    code = asyncio.run(
+        _run_async(prompt, model, continue_last, resume, print_mode, yes, ws)
+    )
+    raise typer.Exit(code=code)
