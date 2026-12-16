@@ -38,7 +38,11 @@ class PermissionManager:
         allow_rules: list[str] | None = None,
         deny_rules: list[str] | None = None,
         ask_rules: list[str] | None = None,
+        sandbox_mode: str = "workspace-write",
     ) -> None:
+        if sandbox_mode == "danger-full-access":
+            auto_approve_all = True
+        self.sandbox_mode = sandbox_mode
         self.auto_approve: dict[PermissionCategory, bool] = {
             PermissionCategory.READ: auto_approve_read or auto_approve_all,
             PermissionCategory.WRITE: auto_approve_all,
@@ -62,6 +66,12 @@ class PermissionManager:
         if tool_name in self._denied_tools:
             return False
         if any(_match_rule(r, tool_name, summary) for r in self.deny_rules):
+            return False
+        if (
+            self.sandbox_mode == "read-only"
+            and category in (PermissionCategory.WRITE, PermissionCategory.EXECUTION)
+            and not any(_match_rule(r, tool_name, summary) for r in self.allow_rules)
+        ):
             return False
         force_ask = any(_match_rule(r, tool_name, summary) for r in self.ask_rules)
         if not force_ask:

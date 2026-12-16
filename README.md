@@ -46,3 +46,11 @@ devagent --continue
 devagent --resume <SESSION_ID>
 devagent --print "Explain this repository"
 ```
+
+## Features
+
+- **Granular Permissions:** Supports `allow_rules`, `deny_rules`, and `ask_rules` with `ToolName(pattern)` matching (e.g., `execute_command(pytest *)`, `edit_file(.env*)`).
+- **Lifecycle Hooks:** Configure shell hooks in `.devagent/hooks.yaml` or `~/.devagent/hooks.yaml` for `session_start`, `session_end`, `user_prompt_submit`, `pre_tool`, `post_edit`, `stop`, and `on_complete` with regex `matcher` filtering and exit-code `2` veto support.
+- **MCP Support:** Connects to both `stdio` and HTTP JSON-RPC MCP servers, with optional deferred schema loading.
+- **Custom Subagents:** Add `.devagent/agents/<name>.md` files with YAML frontmatter (`read_only: true/false`) to define project-specific specialist agents.
+- **Interactive Shortcuts:** Use `@path` for file context expansion and `!command` to run shell commands directly from the prompt.

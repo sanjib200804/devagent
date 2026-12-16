@@ -55,6 +55,7 @@ SLASH_COMMANDS = [
     "/cost",
     "/diff",
     "/undo",
+    "/rewind",
     "/exit",
 ]
 
@@ -155,13 +156,17 @@ async def _handle_slash_command(
     elif cmd == "/diff":
         _, out = await run_git(["diff"], workspace)
         console.print(out or "(no diff)")
-    elif cmd == "/undo":
+    elif cmd in ("/undo", "/rewind"):
         restored = checkpoints.undo_last() if checkpoints else []
         if restored:
             console.print("[yellow]" + "\n".join(restored) + "[/yellow]")
         else:
             _, out = await run_git(["checkout", "--", "."], workspace)
             console.print(out or "[yellow]Reverted working tree changes.[/yellow]")
+        if cmd == "/rewind" and len(engine.history) >= 2:
+            engine.history = engine.history[:-2]
+            store.save_messages(session_id, engine.history)
+            console.print("[yellow]Rewound last conversation turn.[/yellow]")
     else:
         custom_cmd = workspace / ".devagent" / "commands" / f"{cmd.lstrip('/')}.md"
         if custom_cmd.is_file():
@@ -254,6 +259,8 @@ async def _run_async(
     print_mode: bool,
     yes: bool,
     workspace: Path,
+    output_format: str = "text",
+    sandbox_mode: str = "workspace-write",
 ) -> int:
     cfg = load_config(workspace)
     if not cfg.models and prompt is None:
@@ -267,6 +274,7 @@ async def _run_async(
         auto_approve_read=cfg.auto_approve_read,
         auto_approve_all=yes,
         approval_callback=None if yes else prompt_permission,
+        sandbox_mode=sandbox_mode,
     )
     ctx = ToolContext(workspace=workspace, permissions=perms)
     callbacks = AgentCallbacks(on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end)
@@ -294,14 +302,39 @@ async def _run_async(
 
     if prompt is not None:
         try:
-            res = await engine.run(prompt, stream=True)
-            console.print()
+            is_json = output_format == "json"
+            res = await engine.run(prompt, stream=not is_json)
+            if is_json:
+                import json
+
+                print(
+                    json.dumps(
+                        {
+                            "session_id": session_id,
+                            "output": res.output,
+                            "cancelled": res.cancelled,
+                            "usage": {
+                                "prompt_tokens": res.usage.prompt_tokens,
+                                "completion_tokens": res.usage.completion_tokens,
+                                "total_tokens": res.usage.total_tokens,
+                                "estimated_cost_usd": res.usage.estimated_cost_usd,
+                            },
+                        }
+                    )
+                )
+            else:
+                console.print()
             store.save_messages(session_id, engine.history)
-            if not print_mode:
+            if not print_mode and not is_json:
                 render_usage(res.usage)
             return 0 if not res.cancelled else 1
         except Exception as exc:
-            console.print(f"[red][ERROR][/red] {exc}")
+            if output_format == "json":
+                import json
+
+                print(json.dumps({"error": str(exc)}))
+            else:
+                console.print(f"[red][ERROR][/red] {exc}")
             return 1
 
     render_banner(alias, mcfg.provider, workspace)
@@ -370,6 +403,14 @@ def main(
     worktree: str | None = typer.Option(
         None, "--worktree", help="Run in an isolated git worktree branch."
     ),
+    output_format: str = typer.Option(
+        "text", "--output-format", help="Output format for headless mode: text or json."
+    ),
+    sandbox: str = typer.Option(
+        "workspace-write",
+        "--sandbox",
+        help="Sandbox mode: read-only, workspace-write, or danger-full-access.",
+    ),
     workspace: Path | None = typer.Option(None, "--workspace", "-w", help="Workspace directory."),
 ) -> None:
     """devagent CLI — Autonomous Coding Agent."""
@@ -381,6 +422,8 @@ def main(
             asyncio.run(run_git(["worktree", "add", "-b", worktree, str(wt_dir)], ws))
         ws = wt_dir
     code = asyncio.run(
-        _run_async(prompt, model, continue_last, resume, print_mode, yes, ws)
+        _run_async(
+            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox
+        )
     )
     raise typer.Exit(code=code)

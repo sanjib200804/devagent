@@ -62,3 +62,15 @@ def test_load_custom_agents(tmp_path: Path) -> None:
     prompt, read_only = loaded["auditor"]
     assert read_only is True
     assert "strict security auditor" in prompt
+
+
+@pytest.mark.asyncio
+async def test_sandbox_modes() -> None:
+    ro = PermissionManager(sandbox_mode="read-only", auto_approve_all=True)
+    assert await ro.check(PermissionCategory.READ, "read_file", "a.py") is True
+    assert await ro.check(PermissionCategory.WRITE, "edit_file", "a.py") is False
+    assert await ro.check(PermissionCategory.EXECUTION, "execute_command", "ls") is False
+
+    full = PermissionManager(sandbox_mode="danger-full-access", auto_approve_all=False)
+    assert await full.check(PermissionCategory.WRITE, "edit_file", "a.py") is True
+    assert await full.check(PermissionCategory.EXECUTION, "execute_command", "ls") is True

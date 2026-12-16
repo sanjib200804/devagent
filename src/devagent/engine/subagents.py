@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from pathlib import Path
 
 import yaml
@@ -69,6 +71,7 @@ async def run_specialist(
     registry: ToolRegistry,
     ctx: ToolContext,
     max_turns: int = 12,
+    use_worktree: bool = False,
 ) -> AgentResult:
     """Run a scoped specialist subagent (built-in or .devagent/agents/*.md) and return its result."""
     roles = {**SPECIALIST_ROLES, **load_custom_agents(ctx.workspace)}
@@ -81,10 +84,46 @@ async def run_specialist(
         if not read_only_only or tool.read_only:
             scoped_registry.register(tool)
 
-    engine = AgentEngine(
-        provider=provider,
-        registry=scoped_registry,
-        ctx=ctx,
-        max_turns=max_turns,
-    )
-    return await engine.run(f"[{role_name.upper()} TASK]\n{prompt_prefix}\n\n{task}")
+    worktree_dir: Path | None = None
+    run_ctx = ctx
+    if use_worktree and not read_only_only:
+        wt_name = f"subagent-{uuid.uuid4().hex[:8]}"
+        worktree_dir = ctx.workspace / ".devagent" / "worktrees" / wt_name
+        worktree_dir.parent.mkdir(parents=True, exist_ok=True)
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            "worktree",
+            "add",
+            "--detach",
+            str(worktree_dir),
+            cwd=str(ctx.workspace),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await proc.wait()
+        if proc.returncode == 0:
+            run_ctx = ToolContext(workspace=worktree_dir, permissions=ctx.permissions)
+        else:
+            worktree_dir = None
+
+    try:
+        engine = AgentEngine(
+            provider=provider,
+            registry=scoped_registry,
+            ctx=run_ctx,
+            max_turns=max_turns,
+        )
+        return await engine.run(f"[{role_name.upper()} TASK]\n{prompt_prefix}\n\n{task}")
+    finally:
+        if worktree_dir is not None and worktree_dir.exists():
+            cleanup = await asyncio.create_subprocess_exec(
+                "git",
+                "worktree",
+                "remove",
+                "--force",
+                str(worktree_dir),
+                cwd=str(ctx.workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await cleanup.wait()
