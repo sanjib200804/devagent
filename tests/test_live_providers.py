@@ -39,7 +39,7 @@ async def test_live_gemini_health() -> None:
     adapter = LiteLLMAdapter(
         ModelConfig(
             provider="gemini",
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             api_key=os.environ["GEMINI_API_KEY"],
             max_tokens=32,
         )

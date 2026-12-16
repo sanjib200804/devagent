@@ -26,6 +26,7 @@ from opencode.providers.types import (
 )
 
 litellm.suppress_debug_info = True
+litellm.drop_params = True
 
 
 class BaseProvider(ABC):

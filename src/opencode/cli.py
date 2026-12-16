@@ -66,7 +66,7 @@ models:
     api_key: ${ANTHROPIC_API_KEY}
   gemini:
     provider: gemini
-    model: gemini-2.5-flash
+    model: gemini-3.5-flash-lite
     api_key: ${GEMINI_API_KEY}
   openai:
     provider: openai
