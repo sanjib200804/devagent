@@ -1,12 +1,12 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from opencode.engine.agent import AgentCallbacks, AgentEngine
-from opencode.providers.config import ModelConfig
-from opencode.providers.litellm_adapter import LiteLLMAdapter
-from opencode.providers.types import Message, Role
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.agent import AgentCallbacks, AgentEngine
+from devagent.providers.config import ModelConfig
+from devagent.providers.litellm_adapter import LiteLLMAdapter
+from devagent.providers.types import Message, Role
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 def _make_chunk(

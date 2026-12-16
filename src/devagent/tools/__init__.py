@@ -1,0 +1,92 @@
+"""Tool registry builder."""
+
+from devagent.tools.base import BaseTool, ToolContext, ToolOutput, ToolRegistry
+from devagent.tools.filesystem import (
+    CreateFileTool,
+    DeleteFileTool,
+    EditFileLinesTool,
+    EditFileTool,
+    GetFileMetadataTool,
+    ListDirectoryTool,
+    MoveFileTool,
+    ReadFileTool,
+    SearchContentTool,
+    SearchFilesTool,
+    WriteFileTool,
+)
+from devagent.tools.git_tools import (
+    GitBranchTool,
+    GitCommitTool,
+    GitDiffTool,
+    GitLogTool,
+    GitRestoreTool,
+    GitShowTool,
+    GitStatusTool,
+)
+from devagent.tools.intelligence import (
+    DetectFrameworkTool,
+    DetectProjectTypeTool,
+    InspectConfigurationTool,
+    InspectDependenciesTool,
+    InspectImportsTool,
+    InspectProjectStructureTool,
+    InspectSymbolsTool,
+)
+from devagent.tools.terminal import (
+    ExecuteBuildTool,
+    ExecuteCommandTool,
+    ExecuteLinterTool,
+    ExecutePythonTool,
+    ExecuteTestsTool,
+    ExecuteTypecheckTool,
+    InspectProcessTool,
+    TerminateProcessTool,
+)
+from devagent.tools.web import FetchUrlTool, WebSearchTool
+
+
+def build_default_registry() -> ToolRegistry:
+    """Create a ToolRegistry populated with all built-in tools."""
+    reg = ToolRegistry()
+    for tool_cls in (
+        ReadFileTool,
+        WriteFileTool,
+        CreateFileTool,
+        EditFileTool,
+        EditFileLinesTool,
+        DeleteFileTool,
+        MoveFileTool,
+        ListDirectoryTool,
+        SearchFilesTool,
+        SearchContentTool,
+        GetFileMetadataTool,
+        ExecuteCommandTool,
+        ExecutePythonTool,
+        ExecuteTestsTool,
+        ExecuteLinterTool,
+        ExecuteTypecheckTool,
+        ExecuteBuildTool,
+        InspectProcessTool,
+        TerminateProcessTool,
+        GitStatusTool,
+        GitDiffTool,
+        GitLogTool,
+        GitBranchTool,
+        GitShowTool,
+        GitCommitTool,
+        GitRestoreTool,
+        DetectProjectTypeTool,
+        DetectFrameworkTool,
+        InspectDependenciesTool,
+        InspectImportsTool,
+        InspectSymbolsTool,
+        InspectProjectStructureTool,
+        InspectConfigurationTool,
+        FetchUrlTool,
+        WebSearchTool,
+    ):
+        reg.register(tool_cls())
+    return reg
+
+
+__all__ = ["BaseTool", "ToolContext", "ToolOutput", "ToolRegistry", "build_default_registry"]

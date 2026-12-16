@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from opencode.engine.agent import AgentEngine
-from opencode.engine.scheduler import ToolScheduler
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.types import LLMResponse, Role, ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.agent import AgentEngine
+from devagent.engine.scheduler import ToolScheduler
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.types import LLMResponse, Role, ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 async def test_multi_tool_single_turn_and_dedup(tmp_path: Path) -> None:

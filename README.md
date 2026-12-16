@@ -1,4 +1,4 @@
-# OPENCODE CLI
+# devagent CLI
 
 Production-grade autonomous coding CLI agent built with Python 3.11+, Typer, Rich, Prompt Toolkit, LiteLLM, Pydantic v2, and SQLite.
 
@@ -12,7 +12,7 @@ pip install -e ".[dev]"
 
 ## Configuration
 
-Create `.opencode/config.yaml` (or run `/init` inside `opencode`):
+Create `.devagent/config.yaml` (or run `/init` inside `devagent`):
 
 ```yaml
 default_model: claude
@@ -35,14 +35,14 @@ models:
 
 ```powershell
 # Interactive mode
-opencode
+devagent
 
 # Non-interactive single task
-opencode "Fix the login bug" --yes
+devagent "Fix the login bug" --yes
 
 # Switch model or resume session
-opencode --model gemini
-opencode --continue
-opencode --resume <SESSION_ID>
-opencode --print "Explain this repository"
+devagent --model gemini
+devagent --continue
+devagent --resume <SESSION_ID>
+devagent --print "Explain this repository"
 ```

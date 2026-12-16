@@ -1,12 +1,12 @@
 from pathlib import Path
 
-from opencode.engine.subagents import run_specialist
-from opencode.memory.sessions import SessionStore
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.types import LLMResponse, Message, Role
-from opencode.security.permissions import PermissionManager
-from opencode.skills.loader import discover_skills, load_skill
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.subagents import run_specialist
+from devagent.memory.sessions import SessionStore
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.types import LLMResponse, Message, Role
+from devagent.security.permissions import PermissionManager
+from devagent.skills.loader import discover_skills, load_skill
+from devagent.tools import ToolContext, build_default_registry
 
 
 def test_session_store_roundtrip(tmp_path: Path) -> None:
@@ -26,7 +26,7 @@ def test_session_store_roundtrip(tmp_path: Path) -> None:
 
 
 def test_discover_and_load_skills(tmp_path: Path) -> None:
-    skill_dir = tmp_path / ".opencode" / "skills" / "my-skill"
+    skill_dir = tmp_path / ".devagent" / "skills" / "my-skill"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("# My Skill\nAlways write tests.", encoding="utf-8")
     skills = discover_skills(tmp_path)

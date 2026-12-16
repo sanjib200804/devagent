@@ -2,15 +2,15 @@ import time
 import tracemalloc
 from pathlib import Path
 
-from opencode.context.manager import retrieve_relevant_files
-from opencode.engine.agent import AgentEngine
-from opencode.engine.scheduler import ToolScheduler
-from opencode.memory.sessions import SessionStore
-from opencode.providers.config import ModelConfig
-from opencode.providers.litellm_adapter import LiteLLMAdapter, MockProvider
-from opencode.providers.types import LLMResponse, Message, Role, ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.context.manager import retrieve_relevant_files
+from devagent.engine.agent import AgentEngine
+from devagent.engine.scheduler import ToolScheduler
+from devagent.memory.sessions import SessionStore
+from devagent.providers.config import ModelConfig
+from devagent.providers.litellm_adapter import LiteLLMAdapter, MockProvider
+from devagent.providers.types import LLMResponse, Message, Role, ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 async def test_stress_long_session_120_turns_500_tools(tmp_path: Path) -> None:

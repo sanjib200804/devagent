@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from opencode.context.manager import ContextManager, retrieve_relevant_files
-from opencode.providers.types import Message, Role
+from devagent.context.manager import ContextManager, retrieve_relevant_files
+from devagent.providers.types import Message, Role
 
 
 def test_context_dedup_and_compaction_reduces_tokens() -> None:

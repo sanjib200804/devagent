@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from opencode.engine.scheduler import ToolScheduler
-from opencode.providers.types import ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.scheduler import ToolScheduler
+from devagent.providers.types import ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 async def test_parallel_and_sequential_scheduler(tmp_path: Path) -> None:

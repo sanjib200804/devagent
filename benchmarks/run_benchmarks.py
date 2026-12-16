@@ -1,4 +1,4 @@
-"""Reproducible, independently verified benchmark suite for OPENCODE CLI."""
+"""Reproducible, independently verified benchmark suite for devagent CLI."""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from opencode.engine.agent import AgentCallbacks, AgentEngine
-from opencode.providers.config import ModelConfig
-from opencode.providers.litellm_adapter import BaseProvider, LiteLLMAdapter, MockProvider
-from opencode.providers.types import LLMResponse, ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.agent import AgentCallbacks, AgentEngine
+from devagent.providers.config import ModelConfig
+from devagent.providers.litellm_adapter import BaseProvider, LiteLLMAdapter, MockProvider
+from devagent.providers.types import LLMResponse, ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 @dataclass
@@ -146,7 +146,7 @@ def build_tasks() -> list[BenchmarkTask]:
 
 
 async def run_task(task: BenchmarkTask, live_gemini: bool) -> BenchmarkResult:
-    with tempfile.TemporaryDirectory(prefix=f"opencode_bench_{task.name}_") as td:
+    with tempfile.TemporaryDirectory(prefix=f"devagent_bench_{task.name}_") as td:
         ws = Path(td)
         for rel, content in task.files.items():
             fp = ws / rel
@@ -212,7 +212,7 @@ async def run_task(task: BenchmarkTask, live_gemini: bool) -> BenchmarkResult:
 async def main() -> int:
     live_gemini = "--live-gemini" in sys.argv and bool(os.environ.get("GEMINI_API_KEY"))
     mode = "LIVE_GEMINI (gemini-3.5-flash-lite)" if live_gemini else "MOCK_PROVIDER (deterministic)"
-    print(f"OPENCODE CLI Benchmark Suite | Mode: {mode}")
+    print(f"devagent CLI Benchmark Suite | Mode: {mode}")
     print("-" * 72)
     results: list[BenchmarkResult] = []
     for task in build_tasks():

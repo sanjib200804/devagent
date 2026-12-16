@@ -1,4 +1,4 @@
-from opencode import __version__
+from devagent import __version__
 
 
 def test_version() -> None:

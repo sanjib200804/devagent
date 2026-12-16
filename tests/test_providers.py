@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from opencode.providers.config import ModelConfig, load_config
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.registry import detect_capabilities, resolve_base_url, resolve_litellm_model
-from opencode.providers.types import LLMResponse, Message, Role, ToolCall
+from devagent.providers.config import ModelConfig, load_config
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.registry import detect_capabilities, resolve_base_url, resolve_litellm_model
+from devagent.providers.types import LLMResponse, Message, Role, ToolCall
 
 
 def test_env_var_expansion(monkeypatch) -> None:
@@ -14,9 +14,9 @@ def test_env_var_expansion(monkeypatch) -> None:
 
 def test_load_config_from_workspace(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MY_KEY", "k-999")
-    opencode_dir = tmp_path / ".opencode"
-    opencode_dir.mkdir()
-    (opencode_dir / "config.yaml").write_text(
+    devagent_dir = tmp_path / ".devagent"
+    devagent_dir.mkdir()
+    (devagent_dir / "config.yaml").write_text(
         """
 default_model: claude
 models:

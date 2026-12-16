@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from opencode.security.boundaries import redact_secrets, validate_command
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.security.boundaries import redact_secrets, validate_command
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 def test_dangerous_windows_and_pipe_commands_blocked() -> None:

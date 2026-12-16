@@ -2,11 +2,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from opencode.engine.agent import AgentEngine
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.types import LLMResponse, ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.agent import AgentEngine
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.types import LLMResponse, ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 async def test_qa_multifile_bug_broken_import_and_failing_tests(tmp_path: Path) -> None:

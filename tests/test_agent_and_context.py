@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from opencode.context.manager import ContextManager, discover_project_instructions
-from opencode.engine.agent import AgentEngine, AgentMode
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.types import LLMResponse, ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.context.manager import ContextManager, discover_project_instructions
+from devagent.engine.agent import AgentEngine, AgentMode
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.types import LLMResponse, ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 def test_discover_project_instructions(tmp_path: Path) -> None:

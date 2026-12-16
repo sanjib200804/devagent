@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from opencode.memory.checkpoints import CheckpointManager
-from opencode.security.permissions import PermissionCategory, PermissionManager
+from devagent.memory.checkpoints import CheckpointManager
+from devagent.security.permissions import PermissionCategory, PermissionManager
 
 
 def test_checkpoint_manager_undo_preserves_unrelated(tmp_path: Path) -> None:

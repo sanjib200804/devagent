@@ -1,12 +1,12 @@
 from pathlib import Path
 
-from opencode.engine.agent import AgentCallbacks, AgentEngine
-from opencode.mcp.client import MCPClient, MCPToolWrapper
-from opencode.providers.config import MCPServerConfig
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.types import LLMResponse
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.engine.agent import AgentCallbacks, AgentEngine
+from devagent.mcp.client import MCPClient, MCPToolWrapper
+from devagent.providers.config import MCPServerConfig
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.types import LLMResponse
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 def test_mcp_dynamic_schema() -> None:

@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from opencode.providers.config import ModelConfig
-from opencode.providers.litellm_adapter import LiteLLMAdapter
+from devagent.providers.config import ModelConfig
+from devagent.providers.litellm_adapter import LiteLLMAdapter
 
 
 @pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY not set")

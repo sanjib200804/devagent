@@ -2,14 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from opencode.security.boundaries import (
+from devagent.security.boundaries import (
     SecurityError,
     redact_secrets,
     resolve_workspace_path,
     validate_command,
 )
-from opencode.security.permissions import PermissionCategory, PermissionManager
-from opencode.tools.file_edit import compute_sha256, edit_file_lines, edit_file_targeted
+from devagent.security.permissions import PermissionCategory, PermissionManager
+from devagent.tools.file_edit import compute_sha256, edit_file_lines, edit_file_targeted
 
 
 def test_workspace_boundary_blocks_traversal(tmp_path: Path) -> None:

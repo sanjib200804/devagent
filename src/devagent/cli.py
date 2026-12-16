@@ -1,0 +1,369 @@
+"""devagent CLI entrypoint, interactive REPL, and slash commands."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+
+import typer
+import yaml
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.key_binding import KeyBindings
+
+from devagent.engine.agent import AgentCallbacks, AgentEngine, AgentMode
+from devagent.engine.subagents import SPECIALIST_ROLES
+from devagent.memory.checkpoints import CheckpointManager
+from devagent.memory.sessions import SessionStore
+from devagent.providers.config import ModelConfig, devagentConfig, load_config
+from devagent.providers.litellm_adapter import LiteLLMAdapter
+from devagent.providers.registry import SUPPORTED_PROVIDERS
+from devagent.security.permissions import PermissionManager
+from devagent.skills.loader import discover_skills
+from devagent.tools import ToolContext, build_default_registry
+from devagent.tools.git_tools import run_git
+from devagent.ui.terminal import (
+    console,
+    on_text,
+    on_tool_end,
+    on_tool_start,
+    prompt_permission,
+    render_banner,
+    render_usage,
+)
+
+app = typer.Typer(add_completion=False, help="devagent CLI — Autonomous Coding Agent")
+
+SLASH_COMMANDS = [
+    "/help",
+    "/init",
+    "/model",
+    "/models",
+    "/provider",
+    "/config",
+    "/plan",
+    "/execute",
+    "/compact",
+    "/clear",
+    "/resume",
+    "/permissions",
+    "/agents",
+    "/skills",
+    "/mcp",
+    "/cost",
+    "/diff",
+    "/undo",
+    "/exit",
+]
+
+
+def _write_default_config(workspace: Path) -> Path:
+    cfg_path = workspace / ".devagent" / "config.yaml"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cfg_path.exists():
+        cfg_path.write_text(
+            """default_model: claude
+models:
+  claude:
+    provider: anthropic
+    model: claude-3-5-sonnet-20241022
+    api_key: ${ANTHROPIC_API_KEY}
+  gemini:
+    provider: gemini
+    model: gemini-3.5-flash-lite
+    api_key: ${GEMINI_API_KEY}
+  openai:
+    provider: openai
+    model: gpt-4o
+    api_key: ${OPENAI_API_KEY}
+""",
+            encoding="utf-8",
+        )
+    return cfg_path
+
+
+async def _handle_slash_command(
+    cmd_line: str,
+    engine: AgentEngine,
+    cfg: devagentConfig,
+    store: SessionStore,
+    session_id: str,
+    workspace: Path,
+    checkpoints: CheckpointManager | None = None,
+) -> tuple[bool, str]:
+    """Handle a slash command. Returns (should_exit, current_session_id)."""
+    parts = cmd_line.strip().split(maxsplit=1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd == "/exit":
+        return True, session_id
+    if cmd == "/help":
+        console.print("Available commands: " + ", ".join(SLASH_COMMANDS))
+    elif cmd == "/init":
+        p = _write_default_config(workspace)
+        console.print(f"[green]Initialized config at {p}[/green]")
+    elif cmd == "/models":
+        for name, m in cfg.models.items():
+            console.print(f"  - [cyan]{name}[/cyan]: {m.provider}/{m.model}")
+    elif cmd == "/model":
+        if not arg:
+            console.print("Usage: /model <alias>")
+        else:
+            _, mcfg = cfg.get_model(arg)
+            engine.provider = LiteLLMAdapter(mcfg)
+            console.print(f"[green]Switched model to {arg} ({mcfg.provider}/{mcfg.model})[/green]")
+    elif cmd == "/provider":
+        console.print(f"Current provider: {engine.provider.capabilities}")
+    elif cmd == "/config":
+        console.print(cfg.model_dump(exclude={"models": {"__all__": {"api_key"}}}))
+    elif cmd == "/plan":
+        engine.mode = AgentMode.PLAN
+        console.print("[yellow]Switched to PLAN mode.[/yellow]")
+    elif cmd == "/execute":
+        engine.mode = AgentMode.EXECUTION
+        console.print("[green]Switched to EXECUTION mode.[/green]")
+    elif cmd == "/compact":
+        engine.history = engine.context_mgr.compact_messages(engine.history)
+        console.print("[dim]Context compacted.[/dim]")
+    elif cmd == "/clear":
+        engine.history.clear()
+        console.print("[dim]Conversation history cleared.[/dim]")
+    elif cmd == "/resume":
+        if not arg:
+            for s in store.list_sessions(10):
+                console.print(f"  {s.id} | {s.model_alias} | {s.updated_at}")
+        else:
+            engine.history = store.load_messages(arg)
+            session_id = arg
+            console.print(f"[green]Resumed session {arg} ({len(engine.history)} messages).[/green]")
+    elif cmd == "/permissions":
+        console.print(engine.ctx.permissions.auto_approve)
+    elif cmd == "/agents":
+        console.print("Specialists: " + ", ".join(SPECIALIST_ROLES.keys()))
+    elif cmd == "/skills":
+        skills = discover_skills(workspace)
+        console.print(
+            "\n".join(f"  - {s.name}: {s.description}" for s in skills) or "No skills found."
+        )
+    elif cmd == "/mcp":
+        console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
+    elif cmd == "/cost":
+        render_usage(engine.total_usage)
+    elif cmd == "/diff":
+        _, out = await run_git(["diff"], workspace)
+        console.print(out or "(no diff)")
+    elif cmd == "/undo":
+        restored = checkpoints.undo_last() if checkpoints else []
+        if restored:
+            console.print("[yellow]" + "\n".join(restored) + "[/yellow]")
+        else:
+            _, out = await run_git(["checkout", "--", "."], workspace)
+            console.print(out or "[yellow]Reverted working tree changes.[/yellow]")
+    else:
+        custom_cmd = workspace / ".devagent" / "commands" / f"{cmd.lstrip('/')}.md"
+        if custom_cmd.is_file():
+            template = custom_cmd.read_text(encoding="utf-8", errors="replace")
+            prompt_text = f"{template}\n\n{arg}".strip() if arg else template
+            await engine.run(prompt_text, stream=True)
+            console.print()
+            store.save_messages(session_id, engine.history)
+        else:
+            console.print(f"[red]Unknown command: {cmd}[/red]")
+    return False, session_id
+
+
+_DEFAULT_MODELS: dict[str, str] = {
+    "anthropic": "claude-3-5-sonnet-20241022",
+    "openai": "gpt-4o",
+    "gemini": "gemini-3.5-flash-lite",
+    "deepseek": "deepseek-chat",
+    "groq": "llama-3.3-70b-versatile",
+    "mistral": "mistral-large-latest",
+    "openrouter": "anthropic/claude-3.5-sonnet",
+    "together": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "fireworks": "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "ollama": "qwen2.5-coder",
+    "lm_studio": "local-model",
+    "vllm": "qwen2.5-coder",
+    "openai_compatible": "gpt-4o",
+}
+
+
+def _interactive_setup_wizard() -> devagentConfig:
+    """Prompt the user to pick a provider, model, API key, and optional base URL."""
+    providers = list(SUPPORTED_PROVIDERS.keys())
+    console.print("\n[bold cyan]Welcome to devagent CLI — Provider Setup[/bold cyan]")
+    for idx, name in enumerate(providers, start=1):
+        console.print(f"  [cyan]{idx:2d}.[/cyan] {name}")
+
+    choice = console.input("\nSelect provider (number or name) [gemini]: ").strip().lower()
+    if not choice:
+        provider = "gemini"
+    elif choice.isdigit() and 1 <= int(choice) <= len(providers):
+        provider = providers[int(choice) - 1]
+    elif choice in SUPPORTED_PROVIDERS:
+        provider = choice
+    else:
+        provider = choice
+
+    default_model = _DEFAULT_MODELS.get(provider, "gpt-4o")
+    model_id = console.input(f"Model ID [{default_model}]: ").strip() or default_model
+    api_key = console.input("API Key (leave blank for local/env): ").strip() or None
+    base_url = console.input("Base URL (optional, press Enter to skip): ").strip() or None
+
+    mcfg = ModelConfig(provider=provider, model=model_id, api_key=api_key, base_url=base_url)
+    cfg = devagentConfig(default_model=provider, models={provider: mcfg})
+
+    user_cfg_path = Path.home() / ".devagent" / "config.yaml"
+    user_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    user_cfg_path.write_text(
+        yaml.safe_dump(cfg.model_dump(exclude_none=True), sort_keys=False),
+        encoding="utf-8",
+    )
+    console.print(f"[green]Saved configuration to {user_cfg_path}[/green]\n")
+    return cfg
+
+
+def _expand_at_files(text: str, workspace: Path) -> str:
+    """Expand @path/to/file mentions into attached file blocks."""
+    from devagent.security.boundaries import SecurityError, resolve_workspace_path
+
+    matches = re.findall(r"@([A-Za-z0-9_./\\-]+)", text)
+    if not matches:
+        return text
+    attachments: list[str] = []
+    for rel in matches:
+        try:
+            fp = resolve_workspace_path(workspace, rel)
+            if fp.is_file():
+                content = fp.read_text(encoding="utf-8", errors="replace")[:8000]
+                attachments.append(f"\n\n[Attached {rel}]\n```\n{content}\n```")
+        except SecurityError:
+            continue
+    return text + "".join(attachments)
+
+
+async def _run_async(
+    prompt: str | None,
+    model: str | None,
+    continue_last: bool,
+    resume_id: str | None,
+    print_mode: bool,
+    yes: bool,
+    workspace: Path,
+) -> int:
+    cfg = load_config(workspace)
+    if not cfg.models and prompt is None:
+        cfg = _interactive_setup_wizard()
+    alias, mcfg = cfg.get_model(model)
+    provider = LiteLLMAdapter(mcfg)
+    registry = build_default_registry()
+    perms = PermissionManager(
+        auto_approve_read=cfg.auto_approve_read,
+        auto_approve_all=yes,
+        approval_callback=None if yes else prompt_permission,
+    )
+    ctx = ToolContext(workspace=workspace, permissions=perms)
+    callbacks = AgentCallbacks(on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end)
+    engine = AgentEngine(
+        provider=provider,
+        registry=registry,
+        ctx=ctx,
+        max_turns=cfg.max_turns,
+        callbacks=callbacks,
+    )
+    store = SessionStore()
+    checkpoints = CheckpointManager()
+
+    session_id = ""
+    if resume_id:
+        engine.history = store.load_messages(resume_id)
+        session_id = resume_id
+    elif continue_last:
+        latest = store.get_latest_session(workspace)
+        if latest:
+            engine.history = store.load_messages(latest.id)
+            session_id = latest.id
+    if not session_id:
+        session_id = store.create_session(workspace, alias)
+
+    if prompt is not None:
+        try:
+            res = await engine.run(prompt, stream=True)
+            console.print()
+            store.save_messages(session_id, engine.history)
+            if not print_mode:
+                render_usage(res.usage)
+            return 0 if not res.cancelled else 1
+        except Exception as exc:
+            console.print(f"[red][ERROR][/red] {exc}")
+            return 1
+
+    render_banner(alias, mcfg.provider, workspace)
+    completer = WordCompleter(SLASH_COMMANDS, ignore_case=True)
+    kb = KeyBindings()
+
+    @kb.add("c-l")
+    def _clear_screen(event: object) -> None:
+        console.clear()
+
+    ps: PromptSession[str] = PromptSession(completer=completer, key_bindings=kb)
+
+    while True:
+        try:
+            user_input = await ps.prompt_async("\n> ")
+        except (EOFError, KeyboardInterrupt):
+            break
+        text = user_input.strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            should_exit, session_id = await _handle_slash_command(
+                text, engine, cfg, store, session_id, workspace, checkpoints
+            )
+            if should_exit:
+                break
+            continue
+        try:
+            res = await engine.run(_expand_at_files(text, workspace), stream=True)
+            console.print()
+            store.save_messages(session_id, engine.history)
+            render_usage(res.usage)
+        except KeyboardInterrupt:
+            engine.cancel()
+            console.print("\n[yellow]Cancelled.[/yellow]")
+        except Exception as exc:
+            console.print(f"\n[red][ERROR][/red] {exc}")
+
+    return 0
+
+
+@app.command()
+def main(
+    prompt: str | None = typer.Argument(None, help="Optional prompt for non-interactive execution."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Model alias from config."),
+    continue_last: bool = typer.Option(
+        False, "--continue", "-c", help="Continue latest workspace session."
+    ),
+    resume: str | None = typer.Option(None, "--resume", "-r", help="Resume session by ID."),
+    print_mode: bool = typer.Option(False, "--print", "-p", help="Print response and exit."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Auto-approve all tool permissions."),
+    worktree: str | None = typer.Option(
+        None, "--worktree", help="Run in an isolated git worktree branch."
+    ),
+    workspace: Path | None = typer.Option(None, "--workspace", "-w", help="Workspace directory."),
+) -> None:
+    """devagent CLI — Autonomous Coding Agent."""
+    ws = (workspace or Path(".")).resolve()
+    if worktree:
+        wt_dir = ws / ".devagent" / "worktrees" / worktree
+        if not wt_dir.exists():
+            wt_dir.parent.mkdir(parents=True, exist_ok=True)
+            asyncio.run(run_git(["worktree", "add", "-b", worktree, str(wt_dir)], ws))
+        ws = wt_dir
+    code = asyncio.run(
+        _run_async(prompt, model, continue_last, resume, print_mode, yes, ws)
+    )
+    raise typer.Exit(code=code)

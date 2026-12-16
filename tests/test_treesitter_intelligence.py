@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
-from opencode.tools.parser import ParserRegistry
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
+from devagent.tools.parser import ParserRegistry
 
 
 async def test_ts_tsx_imports_and_symbols(tmp_path: Path) -> None:

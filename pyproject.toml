@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "opencode-cli"
+name = "devagent-cli"
 version = "0.1.0"
 description = "Production-grade autonomous coding CLI agent"
 readme = "README.md"
@@ -31,10 +31,10 @@ dev = [
 ]
 
 [project.scripts]
-opencode = "opencode.cli:app"
+devagent = "devagent.cli:app"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/opencode"]
+packages = ["src/devagent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

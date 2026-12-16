@@ -2,19 +2,19 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from opencode.cli import app
-from opencode.engine.agent import AgentEngine
-from opencode.providers.litellm_adapter import MockProvider
-from opencode.providers.types import LLMResponse, ToolCall
-from opencode.security.permissions import PermissionManager
-from opencode.tools import ToolContext, build_default_registry
+from devagent.cli import app
+from devagent.engine.agent import AgentEngine
+from devagent.providers.litellm_adapter import MockProvider
+from devagent.providers.types import LLMResponse, ToolCall
+from devagent.security.permissions import PermissionManager
+from devagent.tools import ToolContext, build_default_registry
 
 
 def test_cli_help() -> None:
     runner = CliRunner()
     res = runner.invoke(app, ["--help"])
     assert res.exit_code == 0
-    assert "OPENCODE CLI" in res.output
+    assert "devagent CLI" in res.output
 
 
 async def test_blackbox_bugfix_and_real_pytest(tmp_path: Path) -> None:
