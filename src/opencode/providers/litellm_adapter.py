@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from typing import Any
 
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 import litellm
 
 from opencode.providers.config import ModelConfig
@@ -82,6 +84,8 @@ class LiteLLMAdapter(BaseProvider):
             "timeout": self.config.timeout,
             "stream": stream,
         }
+        if stream:
+            kwargs["stream_options"] = {"include_usage": True}
         if self.config.api_key:
             kwargs["api_key"] = self.config.api_key
         if self._base_url:
@@ -160,6 +164,27 @@ class LiteLLMAdapter(BaseProvider):
                     await asyncio.sleep(min(2**attempt, 8))
         raise RuntimeError(f"LLM completion failed after {self.max_retries} attempts: {last_err}")
 
+    @staticmethod
+    def _finalize_stream_calls(pending: dict[int, dict[str, str]]) -> list[ToolCall]:
+        assembled: list[ToolCall] = []
+        for idx in sorted(pending):
+            entry = pending[idx]
+            raw_args = entry["arguments"]
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+            except json.JSONDecodeError:
+                args = {"_raw": raw_args}
+            if not isinstance(args, dict):
+                args = {"_raw": raw_args}
+            assembled.append(
+                ToolCall(
+                    id=entry["id"] or f"call_{idx}",
+                    name=entry["name"],
+                    arguments=args,
+                )
+            )
+        return assembled
+
     async def stream(
         self,
         messages: list[Message],
@@ -167,15 +192,69 @@ class LiteLLMAdapter(BaseProvider):
     ) -> AsyncIterator[StreamChunk]:
         kwargs = self._build_kwargs(messages, tools, stream=True)
         resp = await litellm.acompletion(**kwargs)
+        pending_calls: dict[int, dict[str, str]] = {}
+        emitted_calls = False
+
         async for chunk in resp:
+            chunk_usage = self._extract_usage(chunk) if getattr(chunk, "usage", None) else None
             if not chunk.choices:
+                if chunk_usage is not None:
+                    yield StreamChunk(usage=chunk_usage)
                 continue
             choice = chunk.choices[0]
             delta = getattr(choice, "delta", None)
             content = getattr(delta, "content", "") or "" if delta else ""
+            finish_reason = getattr(choice, "finish_reason", None)
+
+            raw_calls = getattr(delta, "tool_calls", None) if delta else None
+            if raw_calls:
+                for tc_delta in raw_calls:
+                    idx = getattr(tc_delta, "index", None)
+                    if idx is None and isinstance(tc_delta, dict):
+                        idx = tc_delta.get("index")
+                    idx = 0 if idx is None else int(idx)
+                    entry = pending_calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+
+                    tc_id = getattr(tc_delta, "id", None) or (
+                        tc_delta.get("id") if isinstance(tc_delta, dict) else None
+                    )
+                    if tc_id:
+                        entry["id"] = str(tc_id)
+
+                    fn = getattr(tc_delta, "function", None) or (
+                        tc_delta.get("function") if isinstance(tc_delta, dict) else None
+                    )
+                    if fn:
+                        fn_name = getattr(fn, "name", None) or (
+                            fn.get("name") if isinstance(fn, dict) else None
+                        )
+                        fn_args = getattr(fn, "arguments", None) or (
+                            fn.get("arguments") if isinstance(fn, dict) else None
+                        )
+                        if fn_name:
+                            entry["name"] += str(fn_name)
+                        if fn_args:
+                            entry["arguments"] += str(fn_args)
+
+            if finish_reason is not None and pending_calls and not emitted_calls:
+                emitted_calls = True
+                yield StreamChunk(
+                    delta_content=content,
+                    tool_calls=self._finalize_stream_calls(pending_calls),
+                    finish_reason=finish_reason,
+                    usage=chunk_usage,
+                )
+            elif content or finish_reason is not None or chunk_usage is not None:
+                yield StreamChunk(
+                    delta_content=content,
+                    finish_reason=finish_reason,
+                    usage=chunk_usage,
+                )
+
+        if pending_calls and not emitted_calls:
             yield StreamChunk(
-                delta_content=content,
-                finish_reason=getattr(choice, "finish_reason", None),
+                tool_calls=self._finalize_stream_calls(pending_calls),
+                finish_reason="tool_calls",
             )
 
     async def health_check(self) -> tuple[bool, str]:

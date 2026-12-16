@@ -80,6 +80,8 @@ class AgentEngine:
         base = (
             f"You are OPENCODE CLI, an autonomous coding agent operating in {self.ctx.workspace}.\n"
             f"{mode_note}\n"
+            "Be efficient: for repository overview questions, inspect the structure and key entry "
+            "points (e.g. README, main, config) rather than reading every file.\n"
             "Always verify changes with real tools (tests, linters, git diff) before concluding."
         )
         return f"{base}\n\n{instructions}" if instructions else base
@@ -113,6 +115,7 @@ class AgentEngine:
                 chunks: list[str] = []
                 tool_calls: list[ToolCall] = []
                 finish_reason: str | None = None
+                stream_usage = TokenUsage()
                 async for chunk in self.provider.stream(self.history, tools=tools_schema):
                     if chunk.delta_content:
                         chunks.append(chunk.delta_content)
@@ -122,12 +125,15 @@ class AgentEngine:
                         tool_calls.extend(chunk.tool_calls)
                     if chunk.finish_reason:
                         finish_reason = chunk.finish_reason
+                    if chunk.usage:
+                        stream_usage = chunk.usage
                 from opencode.providers.types import LLMResponse
 
                 resp = LLMResponse(
                     content="".join(chunks) or None,
                     tool_calls=tool_calls,
                     finish_reason=finish_reason,
+                    usage=stream_usage,
                 )
             else:
                 resp = await self.provider.complete(self.history, tools=tools_schema)
@@ -153,21 +159,41 @@ class AgentEngine:
                     usage=self.total_usage,
                 )
 
-            # Loop detection
+            # Loop detection: always emit matching Role.TOOL results so history stays valid
             sig = json.dumps(
                 [(tc.name, tc.arguments) for tc in resp.tool_calls],
                 sort_keys=True,
             )
             recent_signatures.append(sig)
             if len(recent_signatures) >= 3 and len(set(recent_signatures[-3:])) == 1:
-                self.history.append(
-                    Message(
-                        role=Role.SYSTEM,
-                        content="Loop detected: you repeated the exact same tool calls 3 times. "
-                        "Try a different approach or summarize what is blocking you.",
+                for tc in resp.tool_calls:
+                    self.history.append(
+                        Message(
+                            role=Role.TOOL,
+                            tool_call_id=tc.id,
+                            name=tc.name,
+                            content="Loop detected: repeated identical tool call blocked. "
+                            "Try a different approach or summarize what is blocking you.",
+                        )
                     )
-                )
                 continue
+
+            if self._cancel_event.is_set():
+                for tc in resp.tool_calls:
+                    self.history.append(
+                        Message(
+                            role=Role.TOOL,
+                            tool_call_id=tc.id,
+                            name=tc.name,
+                            content="Cancelled before execution.",
+                        )
+                    )
+                return AgentResult(
+                    final_text="Cancelled by user.",
+                    turns=turn,
+                    usage=self.total_usage,
+                    cancelled=True,
+                )
 
             for tc in resp.tool_calls:
                 if self.callbacks.on_tool_start:

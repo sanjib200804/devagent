@@ -32,10 +32,16 @@ def on_tool_start(tc: ToolCall) -> None:
 def on_tool_end(tc: ToolCall, output: str, is_error: bool) -> None:
     mark = "[red]✗[/red]" if is_error else "[green]✓[/green]"
     console.print(f"  {mark} [bold]{tc.name}[/bold]")
+    if not is_error and tc.name in ("edit_file", "edit_file_lines") and "@@" in output:
+        for line in output.splitlines()[:25]:
+            if line.startswith("+") and not line.startswith("+++"):
+                console.print(f"    [green]{line}[/green]")
+            elif line.startswith("-") and not line.startswith("---"):
+                console.print(f"    [red]{line}[/red]")
 
 
 def on_text(text: str) -> None:
-    console.print(text)
+    console.print(text, end="", markup=False)
 
 
 def render_usage(usage: TokenUsage) -> None:
@@ -46,11 +52,13 @@ def render_usage(usage: TokenUsage) -> None:
     )
 
 
-async def prompt_permission(category: PermissionCategory, tool_name: str, summary: str) -> bool:
+async def prompt_permission(category: PermissionCategory, tool_name: str, summary: str) -> bool | str:
     console.print(
         f"\n[yellow][PERMISSION REQUIRED][/yellow] "
         f"Category=[bold]{category.value}[/bold] Tool=[cyan]{tool_name}[/cyan]\n"
         f"  {summary[:200]}"
     )
-    ans = console.input("[bold]Allow? [y/N]: [/bold]").strip().lower()
+    ans = console.input("[bold]Allow? [y]es / [a]lways / [N]o: [/bold]").strip().lower()
+    if ans in ("a", "always"):
+        return "always"
     return ans in ("y", "yes")

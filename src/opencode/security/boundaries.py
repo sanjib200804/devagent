@@ -11,15 +11,19 @@ _SECRET_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(AIza[0-9A-Za-z_-]{35})"),
     re.compile(r"(ghp_[A-Za-z0-9]{36})"),
     re.compile(r"(xox[baprs]-[A-Za-z0-9-]{10,})"),
+    re.compile(r"(?i)bearer\s+([A-Za-z0-9_\-\.]{16,})"),
     re.compile(r"(?i)(api_key|secret|token|password)\s*[:=]\s*['\"]?([A-Za-z0-9_\-\.]{12,})['\"]?"),
 ]
 
 _DANGEROUS_CMD_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"\brm\s+-rf\s+[/\\](\s|$)"),
+    re.compile(r"\bdel\s+/[sqf]+", re.IGNORECASE),
+    re.compile(r"\bRemove-Item\b.*-Recurse.*-Force\s+[A-Za-z]:\\", re.IGNORECASE),
     re.compile(r"\bmkfs\b"),
     re.compile(r"\bformat\s+[A-Za-z]:"),
     re.compile(r":\(\)\s*\{\s*:\|\:&\s*\};\s*:"),
     re.compile(r"\bshutdown\b|\breboot\b"),
+    re.compile(r"(?i)(curl|wget|irm)\b.*\|\s*(sh|bash|pwsh|powershell|iex)\b"),
 ]
 
 

@@ -77,9 +77,12 @@ class OpenCodeConfig(BaseModel):
 
 
 def _load_yaml_file(path: Path) -> dict[str, Any]:
-    if not path.is_file():
+    try:
+        if not path.is_file():
+            return {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError:
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
 
 
@@ -98,4 +101,24 @@ def load_config(workspace: Path | None = None) -> OpenCodeConfig:
             else:
                 merged[key] = val
 
-    return OpenCodeConfig.model_validate(merged)
+    cfg = OpenCodeConfig.model_validate(merged)
+    if not cfg.models:
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            cfg.models["claude"] = ModelConfig(
+                provider="anthropic",
+                model="claude-3-5-sonnet-20241022",
+                api_key=os.environ["ANTHROPIC_API_KEY"],
+            )
+        if os.environ.get("GEMINI_API_KEY"):
+            cfg.models["gemini"] = ModelConfig(
+                provider="gemini",
+                model="gemini-3.5-flash-lite",
+                api_key=os.environ["GEMINI_API_KEY"],
+            )
+        if os.environ.get("OPENAI_API_KEY"):
+            cfg.models["openai"] = ModelConfig(
+                provider="openai",
+                model="gpt-4o",
+                api_key=os.environ["OPENAI_API_KEY"],
+            )
+    return cfg

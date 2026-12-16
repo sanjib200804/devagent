@@ -13,7 +13,7 @@ class PermissionCategory(StrEnum):
     EXTERNAL = "external"
 
 
-ApprovalCallback = Callable[[PermissionCategory, str, str], Awaitable[bool]]
+ApprovalCallback = Callable[[PermissionCategory, str, str], Awaitable[bool | str]]
 
 
 class PermissionManager:
@@ -47,5 +47,9 @@ class PermissionManager:
         if self.auto_approve.get(category, False):
             return True
         if self._callback is not None:
-            return await self._callback(category, tool_name, summary)
+            decision = await self._callback(category, tool_name, summary)
+            if decision == "always":
+                self.grant_category(category)
+                return True
+            return bool(decision)
         return False

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import typer
+import yaml
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.key_binding import KeyBindings
 
 from opencode.engine.agent import AgentCallbacks, AgentEngine, AgentMode
 from opencode.engine.subagents import SPECIALIST_ROLES
+from opencode.memory.checkpoints import CheckpointManager
 from opencode.memory.sessions import SessionStore
-from opencode.providers.config import OpenCodeConfig, load_config
+from opencode.providers.config import ModelConfig, OpenCodeConfig, load_config
 from opencode.providers.litellm_adapter import LiteLLMAdapter
+from opencode.providers.registry import SUPPORTED_PROVIDERS
 from opencode.security.permissions import PermissionManager
 from opencode.skills.loader import discover_skills
 from opencode.tools import ToolContext, build_default_registry
@@ -85,6 +90,7 @@ async def _handle_slash_command(
     store: SessionStore,
     session_id: str,
     workspace: Path,
+    checkpoints: CheckpointManager | None = None,
 ) -> tuple[bool, str]:
     """Handle a slash command. Returns (should_exit, current_session_id)."""
     parts = cmd_line.strip().split(maxsplit=1)
@@ -149,11 +155,94 @@ async def _handle_slash_command(
         _, out = await run_git(["diff"], workspace)
         console.print(out or "(no diff)")
     elif cmd == "/undo":
-        _, out = await run_git(["checkout", "--", "."], workspace)
-        console.print(out or "[yellow]Reverted working tree changes.[/yellow]")
+        restored = checkpoints.undo_last() if checkpoints else []
+        if restored:
+            console.print("[yellow]" + "\n".join(restored) + "[/yellow]")
+        else:
+            _, out = await run_git(["checkout", "--", "."], workspace)
+            console.print(out or "[yellow]Reverted working tree changes.[/yellow]")
     else:
-        console.print(f"[red]Unknown command: {cmd}[/red]")
+        custom_cmd = workspace / ".opencode" / "commands" / f"{cmd.lstrip('/')}.md"
+        if custom_cmd.is_file():
+            template = custom_cmd.read_text(encoding="utf-8", errors="replace")
+            prompt_text = f"{template}\n\n{arg}".strip() if arg else template
+            await engine.run(prompt_text, stream=True)
+            console.print()
+            store.save_messages(session_id, engine.history)
+        else:
+            console.print(f"[red]Unknown command: {cmd}[/red]")
     return False, session_id
+
+
+_DEFAULT_MODELS: dict[str, str] = {
+    "anthropic": "claude-3-5-sonnet-20241022",
+    "openai": "gpt-4o",
+    "gemini": "gemini-3.5-flash-lite",
+    "deepseek": "deepseek-chat",
+    "groq": "llama-3.3-70b-versatile",
+    "mistral": "mistral-large-latest",
+    "openrouter": "anthropic/claude-3.5-sonnet",
+    "together": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    "fireworks": "accounts/fireworks/models/llama-v3p3-70b-instruct",
+    "ollama": "qwen2.5-coder",
+    "lm_studio": "local-model",
+    "vllm": "qwen2.5-coder",
+    "openai_compatible": "gpt-4o",
+}
+
+
+def _interactive_setup_wizard() -> OpenCodeConfig:
+    """Prompt the user to pick a provider, model, API key, and optional base URL."""
+    providers = list(SUPPORTED_PROVIDERS.keys())
+    console.print("\n[bold cyan]Welcome to OPENCODE CLI — Provider Setup[/bold cyan]")
+    for idx, name in enumerate(providers, start=1):
+        console.print(f"  [cyan]{idx:2d}.[/cyan] {name}")
+
+    choice = console.input("\nSelect provider (number or name) [gemini]: ").strip().lower()
+    if not choice:
+        provider = "gemini"
+    elif choice.isdigit() and 1 <= int(choice) <= len(providers):
+        provider = providers[int(choice) - 1]
+    elif choice in SUPPORTED_PROVIDERS:
+        provider = choice
+    else:
+        provider = choice
+
+    default_model = _DEFAULT_MODELS.get(provider, "gpt-4o")
+    model_id = console.input(f"Model ID [{default_model}]: ").strip() or default_model
+    api_key = console.input("API Key (leave blank for local/env): ").strip() or None
+    base_url = console.input("Base URL (optional, press Enter to skip): ").strip() or None
+
+    mcfg = ModelConfig(provider=provider, model=model_id, api_key=api_key, base_url=base_url)
+    cfg = OpenCodeConfig(default_model=provider, models={provider: mcfg})
+
+    user_cfg_path = Path.home() / ".opencode" / "config.yaml"
+    user_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    user_cfg_path.write_text(
+        yaml.safe_dump(cfg.model_dump(exclude_none=True), sort_keys=False),
+        encoding="utf-8",
+    )
+    console.print(f"[green]Saved configuration to {user_cfg_path}[/green]\n")
+    return cfg
+
+
+def _expand_at_files(text: str, workspace: Path) -> str:
+    """Expand @path/to/file mentions into attached file blocks."""
+    from opencode.security.boundaries import SecurityError, resolve_workspace_path
+
+    matches = re.findall(r"@([A-Za-z0-9_./\\-]+)", text)
+    if not matches:
+        return text
+    attachments: list[str] = []
+    for rel in matches:
+        try:
+            fp = resolve_workspace_path(workspace, rel)
+            if fp.is_file():
+                content = fp.read_text(encoding="utf-8", errors="replace")[:8000]
+                attachments.append(f"\n\n[Attached {rel}]\n```\n{content}\n```")
+        except SecurityError:
+            continue
+    return text + "".join(attachments)
 
 
 async def _run_async(
@@ -166,6 +255,8 @@ async def _run_async(
     workspace: Path,
 ) -> int:
     cfg = load_config(workspace)
+    if not cfg.models and prompt is None:
+        cfg = _interactive_setup_wizard()
     alias, mcfg = cfg.get_model(model)
     provider = LiteLLMAdapter(mcfg)
     registry = build_default_registry()
@@ -184,6 +275,7 @@ async def _run_async(
         callbacks=callbacks,
     )
     store = SessionStore()
+    checkpoints = CheckpointManager()
 
     session_id = ""
     if resume_id:
@@ -198,15 +290,26 @@ async def _run_async(
         session_id = store.create_session(workspace, alias)
 
     if prompt is not None:
-        res = await engine.run(prompt)
-        store.save_messages(session_id, engine.history)
-        if not print_mode:
-            render_usage(res.usage)
-        return 0 if not res.cancelled else 1
+        try:
+            res = await engine.run(prompt, stream=True)
+            console.print()
+            store.save_messages(session_id, engine.history)
+            if not print_mode:
+                render_usage(res.usage)
+            return 0 if not res.cancelled else 1
+        except Exception as exc:
+            console.print(f"[red][ERROR][/red] {exc}")
+            return 1
 
     render_banner(alias, mcfg.provider, workspace)
     completer = WordCompleter(SLASH_COMMANDS, ignore_case=True)
-    ps: PromptSession[str] = PromptSession(completer=completer)
+    kb = KeyBindings()
+
+    @kb.add("c-l")
+    def _clear_screen(event: object) -> None:
+        console.clear()
+
+    ps: PromptSession[str] = PromptSession(completer=completer, key_bindings=kb)
 
     while True:
         try:
@@ -218,14 +321,21 @@ async def _run_async(
             continue
         if text.startswith("/"):
             should_exit, session_id = await _handle_slash_command(
-                text, engine, cfg, store, session_id, workspace
+                text, engine, cfg, store, session_id, workspace, checkpoints
             )
             if should_exit:
                 break
             continue
-        res = await engine.run(text)
-        store.save_messages(session_id, engine.history)
-        render_usage(res.usage)
+        try:
+            res = await engine.run(_expand_at_files(text, workspace), stream=True)
+            console.print()
+            store.save_messages(session_id, engine.history)
+            render_usage(res.usage)
+        except KeyboardInterrupt:
+            engine.cancel()
+            console.print("\n[yellow]Cancelled.[/yellow]")
+        except Exception as exc:
+            console.print(f"\n[red][ERROR][/red] {exc}")
 
     return 0
 

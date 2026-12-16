@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
-import re
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -13,6 +11,7 @@ from pydantic import BaseModel
 from opencode.security.boundaries import resolve_workspace_path
 from opencode.security.permissions import PermissionCategory
 from opencode.tools.base import BaseTool, ToolContext, ToolOutput
+from opencode.tools.parser import get_parser_registry
 
 
 class EmptyArgs(BaseModel):
@@ -107,28 +106,14 @@ class InspectImportsTool(BaseTool):
         p = resolve_workspace_path(ctx.workspace, args.path)
         if not p.is_file():
             return ToolOutput(content=f"File not found: {args.path}", is_error=True)
-        text = p.read_text(encoding="utf-8", errors="replace")
-        imports: list[str] = []
-        if p.suffix == ".py":
-            tree = ast.parse(text)
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    imports.extend(alias.name for alias in node.names)
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    imports.append(node.module)
-        elif p.suffix in {".js", ".jsx", ".ts", ".tsx"}:
-            imports.extend(re.findall(r"""from\s+['"]([^'"]+)['"]""", text))
-            imports.extend(re.findall(r"""require\(\s*['"]([^'"]+)['"]\s*\)""", text))
-        elif p.suffix == ".go":
-            imports.extend(re.findall(r"""^\s*(?:import\s+)?"([^"]+)"\s*$""", text, re.MULTILINE))
-        elif p.suffix == ".rs":
-            imports.extend(re.findall(r"""^\s*use\s+([^;]+);""", text, re.MULTILINE))
-        return ToolOutput(content="\n".join(sorted(set(imports))) or "(no imports)")
+        parsed = get_parser_registry().parse_file(p)
+        imports = sorted({imp.source for imp in parsed.imports})
+        return ToolOutput(content="\n".join(imports) if imports else "(no imports)")
 
 
 class InspectSymbolsTool(BaseTool):
     name = "inspect_symbols"
-    description = "List classes, structs, and functions defined in a source file."
+    description = "List classes, structs, interfaces, and functions defined in a source file."
     args_schema = PathArgs
     permission = PermissionCategory.READ
     read_only = True
@@ -137,24 +122,13 @@ class InspectSymbolsTool(BaseTool):
         p = resolve_workspace_path(ctx.workspace, args.path)
         if not p.is_file():
             return ToolOutput(content=f"File not found: {args.path}", is_error=True)
-        text = p.read_text(encoding="utf-8", errors="replace")
-        symbols: list[str] = []
-        if p.suffix == ".py":
-            tree = ast.parse(text)
-            for node in tree.body:
-                if isinstance(node, ast.ClassDef):
-                    symbols.append(f"class {node.name} (L{node.lineno})")
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    symbols.append(f"def {node.name} (L{node.lineno})")
-        else:
-            pat = re.compile(
-                r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|fn|struct|enum|func)\s+([A-Za-z_][A-Za-z0-9_]*)"
-            )
-            for idx, line in enumerate(text.splitlines(), start=1):
-                m = pat.match(line)
-                if m:
-                    symbols.append(f"{m.group(1)} (L{idx})")
-        return ToolOutput(content="\n".join(symbols) if symbols else "(no top-level symbols)")
+        parsed = get_parser_registry().parse_file(p)
+        lines: list[str] = []
+        for sym in parsed.symbols:
+            exp = "export " if sym.exported else ""
+            scope = f"{sym.parent_scope}." if sym.parent_scope else ""
+            lines.append(f"{exp}{sym.kind} {scope}{sym.name} (L{sym.start_line}-L{sym.end_line})")
+        return ToolOutput(content="\n".join(lines) if lines else "(no top-level symbols)")
 
 
 class InspectProjectStructureTool(BaseTool):
