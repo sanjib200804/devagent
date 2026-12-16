@@ -46,9 +46,10 @@ class ModelConfig(BaseModel):
 class MCPServerConfig(BaseModel):
     """Configuration for an external MCP server."""
 
-    command: str
+    command: str = ""
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
     transport: str = "stdio"
 
 
