@@ -311,7 +311,7 @@ async def _run_async(
                     json.dumps(
                         {
                             "session_id": session_id,
-                            "output": res.output,
+                            "output": res.final_text,
                             "cancelled": res.cancelled,
                             "usage": {
                                 "prompt_tokens": res.usage.prompt_tokens,
