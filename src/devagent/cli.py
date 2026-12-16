@@ -23,6 +23,7 @@ from devagent.security.permissions import PermissionManager
 from devagent.skills.loader import discover_skills
 from devagent.tools import ToolContext, build_default_registry
 from devagent.tools.git_tools import run_git
+from devagent.tools.subagent_tool import DelegateSubagentTool
 from devagent.ui.terminal import (
     console,
     on_text,
@@ -260,6 +261,8 @@ async def _run_async(
     alias, mcfg = cfg.get_model(model)
     provider = LiteLLMAdapter(mcfg)
     registry = build_default_registry()
+    registry.register(DelegateSubagentTool(provider, registry))
+    checkpoints = CheckpointManager()
     perms = PermissionManager(
         auto_approve_read=cfg.auto_approve_read,
         auto_approve_all=yes,
@@ -273,9 +276,9 @@ async def _run_async(
         ctx=ctx,
         max_turns=cfg.max_turns,
         callbacks=callbacks,
+        checkpoints=checkpoints,
     )
     store = SessionStore()
-    checkpoints = CheckpointManager()
 
     session_id = ""
     if resume_id:
@@ -331,6 +334,14 @@ async def _run_async(
             console.print()
             store.save_messages(session_id, engine.history)
             render_usage(res.usage)
+            if engine.mode == AgentMode.PLAN and not res.cancelled:
+                approve = console.input("\n[bold]Approve plan and execute? [y/N]: [/bold]").strip().lower()
+                if approve in ("y", "yes"):
+                    engine.mode = AgentMode.EXECUTION
+                    res2 = await engine.run("Execute the approved plan.", stream=True)
+                    console.print()
+                    store.save_messages(session_id, engine.history)
+                    render_usage(res2.usage)
         except KeyboardInterrupt:
             engine.cancel()
             console.print("\n[yellow]Cancelled.[/yellow]")

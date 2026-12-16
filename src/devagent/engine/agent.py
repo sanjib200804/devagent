@@ -10,8 +10,11 @@ from enum import StrEnum
 
 from devagent.context.manager import ContextManager, discover_project_instructions
 from devagent.engine.scheduler import ToolScheduler
+from devagent.hooks.runner import HookRunner
+from devagent.memory.checkpoints import CheckpointManager
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.providers.types import Message, Role, TokenUsage, ToolCall
+from devagent.security.boundaries import resolve_workspace_path
 from devagent.tools.base import ToolContext, ToolRegistry
 
 
@@ -50,12 +53,16 @@ class AgentEngine:
         ctx: ToolContext,
         max_turns: int = 30,
         callbacks: AgentCallbacks | None = None,
+        checkpoints: CheckpointManager | None = None,
+        hooks: HookRunner | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
         self.max_turns = max_turns
         self.callbacks = callbacks or AgentCallbacks()
+        self.checkpoints = checkpoints or CheckpointManager()
+        self.hooks = hooks or HookRunner(ctx.workspace)
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
             max_context_tokens=provider.capabilities.context_window
@@ -199,8 +206,22 @@ class AgentEngine:
             for tc in resp.tool_calls:
                 if self.callbacks.on_tool_start:
                     self.callbacks.on_tool_start(tc)
+                if tc.name in ("edit_file", "edit_file_lines", "write_file", "create_file", "delete_file"):
+                    target = tc.arguments.get("path")
+                    if isinstance(target, str):
+                        try:
+                            cp = self.checkpoints.begin_turn()
+                            cp.snapshot(resolve_workspace_path(self.ctx.workspace, target))
+                        except Exception:
+                            pass
 
             results = await self.scheduler.execute_batch(resp.tool_calls, self.ctx)
+            if any(
+                tc.name in ("edit_file", "edit_file_lines", "write_file", "create_file", "delete_file")
+                and not res.is_error
+                for tc, res in zip(resp.tool_calls, results, strict=True)
+            ):
+                await self.hooks.run_event("post_edit")
             for tc, res in zip(resp.tool_calls, results, strict=True):
                 truncated = self.context_mgr.truncate_tool_output(res.tool_call_id, res.content)
                 if self.callbacks.on_tool_end:

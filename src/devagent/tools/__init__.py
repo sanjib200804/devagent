@@ -26,6 +26,7 @@ from devagent.tools.git_tools import (
 from devagent.tools.intelligence import (
     DetectFrameworkTool,
     DetectProjectTypeTool,
+    FindReferencesTool,
     InspectConfigurationTool,
     InspectDependenciesTool,
     InspectImportsTool,
@@ -82,6 +83,7 @@ def build_default_registry() -> ToolRegistry:
         InspectSymbolsTool,
         InspectProjectStructureTool,
         InspectConfigurationTool,
+        FindReferencesTool,
         FetchUrlTool,
         WebSearchTool,
     ):

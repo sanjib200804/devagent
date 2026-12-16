@@ -160,6 +160,41 @@ class InspectProjectStructureTool(BaseTool):
         return ToolOutput(content="\n".join(lines))
 
 
+class FindReferencesArgs(BaseModel):
+    symbol: str
+
+
+class FindReferencesTool(BaseTool):
+    name = "find_references"
+    description = "Find references to a symbol across workspace source files."
+    args_schema = FindReferencesArgs
+    permission = PermissionCategory.READ
+    read_only = True
+
+    async def run(self, args: FindReferencesArgs, ctx: ToolContext) -> ToolOutput:
+        hits: list[str] = []
+        ws = ctx.workspace.resolve()
+        for dirpath, dirnames, filenames in os.walk(ws):
+            dirnames[:] = [
+                d for d in dirnames if d not in {".git", ".venv", "node_modules", "__pycache__"}
+            ]
+            for fname in filenames:
+                fp = Path(dirpath) / fname
+                if fp.suffix not in {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs"}:
+                    continue
+                try:
+                    text = fp.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for idx, line in enumerate(text.splitlines(), start=1):
+                    if args.symbol in line:
+                        rel = fp.relative_to(ws)
+                        hits.append(f"{rel}:{idx}: {line.strip()[:140]}")
+                        if len(hits) >= 100:
+                            return ToolOutput(content="\n".join(hits))
+        return ToolOutput(content="\n".join(hits) if hits else "No references found.")
+
+
 class InspectConfigurationTool(BaseTool):
     name = "inspect_configuration"
     description = "Discover project instruction and config files (AGENTS.md, CLAUDE.md, etc.)."
