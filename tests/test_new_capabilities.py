@@ -62,7 +62,42 @@ async def test_browser_inspect_handles_missing_playwright(tmp_path: Path, monkey
 
 
 def test_windows_read_only_sandbox_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from devagent.security.os_sandbox import is_sandbox_supported, sandbox_status
+
     monkeypatch.setattr("sys.platform", "win32")
     argv = wrap_sandboxed_command("Get-ChildItem", tmp_path, sandbox_mode="read-only")
     assert "Restricted" in argv
     assert "-NonInteractive" in argv
+    assert is_sandbox_supported() is False
+    assert sandbox_status() == "degraded:win32-no-os-sandbox"
+
+
+def test_compact_oversized_single_message() -> None:
+    cm = ContextManager(max_context_tokens=200)
+    msgs = [
+        Message(role=Role.SYSTEM, content="sys"),
+        Message(role=Role.USER, content="x" * 5000),
+    ]
+    compacted = cm.compact_messages(msgs)
+    assert cm.total_tokens(compacted) < cm.total_tokens(msgs)
+
+
+async def test_scheduler_partial_parallel_failure_preserves_success(tmp_path: Path) -> None:
+    from devagent.engine.scheduler import ToolScheduler
+    from devagent.providers.types import ToolCall
+    from devagent.tools import build_default_registry
+
+    (tmp_path / "ok.txt").write_text("hello", encoding="utf-8")
+    reg = build_default_registry()
+    sched = ToolScheduler(reg)
+    ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
+    res = await sched.execute_batch(
+        [
+            ToolCall(id="c1", name="read_file", arguments={"path": "ok.txt"}),
+            ToolCall(id="c2", name="read_file", arguments={"path": "missing.txt"}),
+        ],
+        ctx,
+    )
+    assert [r.tool_call_id for r in res] == ["c1", "c2"]
+    assert not res[0].is_error and "hello" in res[0].content
+    assert res[1].is_error

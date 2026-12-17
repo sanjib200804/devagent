@@ -11,6 +11,10 @@ from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 
 class BrowserInspectArgs(BaseModel):
     url: str = Field(..., description="URL to navigate to and inspect.")
+    selector: str | None = Field(default=None, description="Optional CSS selector to inspect.")
+    click_selector: str | None = Field(default=None, description="Optional CSS selector to click.")
+    fill_selector: str | None = Field(default=None, description="Optional CSS selector to fill.")
+    fill_value: str | None = Field(default=None, description="Value to fill into fill_selector.")
     screenshot_path: str | None = Field(
         default=None, description="Optional workspace-relative path to save a PNG screenshot."
     )
@@ -45,8 +49,23 @@ class BrowserInspectTool(BaseTool):
                     lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
                 )
                 await page.goto(args.url, wait_until="domcontentloaded", timeout=20_000)
+                if args.click_selector:
+                    allowed = await ctx.permissions.check(
+                        PermissionCategory.EXTERNAL, "browser_click", f"click({args.click_selector})"
+                    )
+                    if not allowed:
+                        return ToolOutput(content="Permission denied for browser click.", is_error=True)
+                    await page.click(args.click_selector)
+                if args.fill_selector and args.fill_value is not None:
+                    allowed = await ctx.permissions.check(
+                        PermissionCategory.EXTERNAL, "browser_fill", f"fill({args.fill_selector})"
+                    )
+                    if not allowed:
+                        return ToolOutput(content="Permission denied for browser fill.", is_error=True)
+                    await page.fill(args.fill_selector, args.fill_value)
                 title = await page.title()
-                text = (await page.inner_text("body"))[:4000]
+                target_sel = args.selector or "body"
+                text = (await page.inner_text(target_sel))[:4000]
                 if args.screenshot_path:
                     out_path = resolve_workspace_path(ctx.workspace, args.screenshot_path)
                     out_path.parent.mkdir(parents=True, exist_ok=True)

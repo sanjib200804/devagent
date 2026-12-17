@@ -7,6 +7,26 @@ import sys
 from pathlib import Path
 
 
+def is_sandbox_supported() -> bool:
+    """Return True only when OS-level filesystem/network isolation is available."""
+    if sys.platform.startswith("linux") and shutil.which("bwrap"):
+        return True
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        return True
+    return False
+
+
+def sandbox_status() -> str:
+    """Describe the active OS sandbox guarantee."""
+    if sys.platform.startswith("linux") and shutil.which("bwrap"):
+        return "enforced:bwrap"
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        return "enforced:sandbox-exec"
+    if sys.platform == "win32":
+        return "degraded:win32-no-os-sandbox"
+    return "degraded:no-os-sandbox"
+
+
 def wrap_sandboxed_command(command: str, workspace: Path, sandbox_mode: str = "workspace-write") -> list[str]:
     """Return an argv list wrapped with OS-level isolation when available."""
     if sandbox_mode == "danger-full-access":

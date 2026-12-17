@@ -164,9 +164,27 @@ class ContextManager:
 
         system_msgs = [m for m in messages if m.role == Role.SYSTEM][:1]
         non_system = [m for m in messages if m.role != Role.SYSTEM]
+
+        # Truncate oversized individual non-system messages when over budget
+        max_single_chars = max(200, (budget * 4) // 2)
+        trimmed_non_system: list[Message] = []
+        for m in non_system:
+            if m.content and len(m.content) > max_single_chars:
+                trimmed_non_system.append(
+                    m.model_copy(
+                        update={
+                            "content": m.content[:max_single_chars]
+                            + f"\n... [truncated {len(m.content) - max_single_chars} chars]"
+                        }
+                    )
+                )
+            else:
+                trimmed_non_system.append(m)
+        non_system = trimmed_non_system
+
         effective_keep = min(keep_recent, max(2, len(non_system) // 2))
         if len(non_system) <= effective_keep:
-            return messages
+            return [*system_msgs, *non_system]
 
         older = non_system[:-effective_keep]
         recent = non_system[-effective_keep:]
