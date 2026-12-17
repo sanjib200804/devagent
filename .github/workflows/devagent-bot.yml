@@ -1,0 +1,28 @@
+name: devagent PR & Issue Bot
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  devagent:
+    if: contains(github.event.comment.body, '@devagent')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install devagent
+        run: pip install -e .
+      - name: Run devagent on comment
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          devagent --print "${{ github.event.comment.body }}" --sandbox read-only --yes

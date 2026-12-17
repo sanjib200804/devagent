@@ -47,6 +47,8 @@ SLASH_COMMANDS = [
     "/execute",
     "/compact",
     "/context",
+    "/doctor",
+    "/vim",
     "/clear",
     "/resume",
     "/permissions",
@@ -195,6 +197,17 @@ async def _handle_slash_command(
             f"| Messages: {len(engine.history)} "
             f"| Inspected files: {len(engine.context.inspected_files)}"
         )
+    elif cmd == "/doctor":
+        import shutil
+        import sys
+
+        console.print("[bold cyan]devagent Doctor[/bold cyan]")
+        console.print(f"  Python: {sys.version.split()[0]}")
+        console.print(f"  Git: {'OK' if shutil.which('git') else 'MISSING'}")
+        cfg_file = workspace / ".devagent" / "config.yaml"
+        console.print(f"  Config: {'OK' if cfg_file.is_file() else 'Missing (.devagent/config.yaml)'}")
+        console.print(f"  Models: {list(cfg.models.keys()) or 'None'}")
+        console.print(f"  MCP servers: {list(cfg.mcp_servers.keys()) or 'None'}")
     elif cmd == "/memory":
         from devagent.memory.project_memory import AutoMemory
 
@@ -384,13 +397,28 @@ async def _run_async(
     if prompt is not None:
         try:
             is_json = output_format == "json"
+            is_stream_json = output_format == "stream-json"
+            if is_stream_json:
+                import json
+
+                engine.callbacks = AgentCallbacks(
+                    on_text=lambda t: print(json.dumps({"type": "text", "text": t}), flush=True),
+                    on_tool_start=lambda tc: print(
+                        json.dumps({"type": "tool_start", "name": tc.name}), flush=True
+                    ),
+                    on_tool_end=lambda tc, out, err: print(
+                        json.dumps({"type": "tool_end", "name": tc.name, "is_error": err}),
+                        flush=True,
+                    ),
+                )
             res = await engine.run(prompt, stream=not is_json)
-            if is_json:
+            if is_json or is_stream_json:
                 import json
 
                 print(
                     json.dumps(
                         {
+                            "type": "result",
                             "session_id": session_id,
                             "output": res.final_text,
                             "cancelled": res.cancelled,
@@ -401,12 +429,13 @@ async def _run_async(
                                 "estimated_cost_usd": res.usage.estimated_cost_usd,
                             },
                         }
-                    )
+                    ),
+                    flush=True,
                 )
             else:
                 console.print()
             store.save_messages(session_id, engine.history)
-            if not print_mode and not is_json:
+            if not print_mode and not is_json and not is_stream_json:
                 render_usage(res.usage)
             return 0 if not res.cancelled else 1
         except Exception as exc:
@@ -441,6 +470,14 @@ async def _run_async(
             if shell_cmd:
                 proc = await asyncio.create_subprocess_shell(shell_cmd, cwd=str(workspace))
                 await proc.wait()
+            continue
+        if text == "/vim":
+            from prompt_toolkit.enums import EditingMode
+
+            ps.editing_mode = (
+                EditingMode.VI if ps.editing_mode == EditingMode.EMACS else EditingMode.EMACS
+            )
+            console.print(f"[cyan]Editing mode: {ps.editing_mode.value}[/cyan]")
             continue
         if text.startswith("/"):
             should_exit, session_id = await _handle_slash_command(
