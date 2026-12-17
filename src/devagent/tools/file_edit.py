@@ -124,3 +124,30 @@ def edit_file_lines(
 
     atomic_write_text(path, updated)
     return make_diff(original, updated, target), compute_sha256(updated)
+
+
+def apply_selected_hunks(
+    original: str,
+    updated: str,
+    accepted_indices: set[int] | None = None,
+) -> str:
+    """Apply only selected difflib opcode hunks (0-based) from `original` to `updated`."""
+    if accepted_indices is None:
+        return updated
+    import difflib
+
+    orig_lines = original.splitlines(keepends=True)
+    upd_lines = updated.splitlines(keepends=True)
+    sm = difflib.SequenceMatcher(None, orig_lines, upd_lines)
+    out: list[str] = []
+    hunk_idx = 0
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            out.extend(orig_lines[i1:i2])
+        else:
+            if hunk_idx in accepted_indices:
+                out.extend(upd_lines[j1:j2])
+            else:
+                out.extend(orig_lines[i1:i2])
+            hunk_idx += 1
+    return "".join(out)

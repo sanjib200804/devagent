@@ -157,3 +157,39 @@ def test_render_diff_preview_handles_empty_and_diff() -> None:
 
     render_diff_preview("")
     render_diff_preview("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a=1\n+a=2\n")
+
+
+def test_route_model_for_role() -> None:
+    from devagent.providers.config import ModelConfig, devagentConfig, route_model_for_role
+
+    cfg = devagentConfig(
+        default_model="main",
+        models={
+            "main": ModelConfig(provider="anthropic", model="claude-sonnet"),
+            "flash": ModelConfig(provider="gemini", model="gemini-flash"),
+        },
+    )
+    alias, _ = route_model_for_role(cfg, "explorer")
+    assert alias == "flash"
+    alias_coder, _ = route_model_for_role(cfg, "coder")
+    assert alias_coder == "main"
+
+
+def test_incremental_code_index(tmp_path: Path) -> None:
+    from devagent.context.manager import IncrementalCodeIndex
+
+    (tmp_path / "app.py").write_text("def handle_webhook():\n    pass\n", encoding="utf-8")
+    idx = IncrementalCodeIndex(tmp_path)
+    assert idx.refresh() == 1
+    assert idx.refresh() == 0  # unchanged
+    assert "app.py" in idx.search("handle_webhook")
+
+
+def test_apply_selected_hunks() -> None:
+    from devagent.tools.file_edit import apply_selected_hunks
+
+    orig = "a = 1\nb = 2\nc = 3\n"
+    upd = "a = 10\nb = 2\nc = 30\n"
+    # Accept only hunk 0 (a = 10), reject hunk 1 (c = 30)
+    res = apply_selected_hunks(orig, upd, accepted_indices={0})
+    assert res == "a = 10\nb = 2\nc = 3\n"

@@ -104,3 +104,12 @@ def load_config(workspace: Path | None = None) -> devagentConfig:
 
     cfg = devagentConfig.model_validate(merged)
     return cfg
+
+
+def route_model_for_role(cfg: devagentConfig, role: str) -> tuple[str, ModelConfig]:
+    """Route lightweight roles (explorer, planner) to a fast model alias if configured."""
+    if role in ("explorer", "planner"):
+        for fast_alias in ("fast", "flash", "haiku", "mini"):
+            if fast_alias in cfg.models:
+                return fast_alias, cfg.models[fast_alias]
+    return cfg.get_model()

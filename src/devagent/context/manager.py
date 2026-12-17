@@ -237,3 +237,75 @@ class ContextManager:
                     pass
                 break
         return compacted
+
+
+class IncrementalCodeIndex:
+    """Persistent SQLite FTS5 index (.devagent/index.db) that only re-indexes modified files."""
+
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = workspace.resolve()
+        self.db_path = self.workspace / ".devagent" / "index.db"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _init_db(self) -> None:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS file_meta (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL)"
+                )
+                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(path, content)")
+        finally:
+            conn.close()
+
+    def refresh(self) -> int:
+        """Incrementally update changed files; returns count of re-indexed files."""
+        conn = sqlite3.connect(self.db_path)
+        updated = 0
+        try:
+            existing = dict(conn.execute("SELECT path, mtime_ns FROM file_meta").fetchall())
+            with conn:
+                for dirpath, dirnames, filenames in os.walk(self.workspace):
+                    dirnames[:] = [
+                        d
+                        for d in dirnames
+                        if d not in {".git", ".venv", "node_modules", "__pycache__", ".devagent"}
+                    ]
+                    for fname in filenames:
+                        fp = Path(dirpath) / fname
+                        if fp.suffix not in {".py", ".ts", ".js", ".go", ".rs", ".md", ".yaml", ".json"}:
+                            continue
+                        rel = str(fp.relative_to(self.workspace))
+                        try:
+                            mtime = fp.stat().st_mtime_ns
+                        except OSError:
+                            continue
+                        if existing.get(rel) == mtime:
+                            continue
+                        text = fp.read_text(encoding="utf-8", errors="ignore")[:8000]
+                        conn.execute("DELETE FROM code_fts WHERE path = ?", (rel,))
+                        conn.execute("INSERT INTO code_fts (path, content) VALUES (?, ?)", (rel, text))
+                        conn.execute(
+                            "INSERT OR REPLACE INTO file_meta (path, mtime_ns) VALUES (?, ?)",
+                            (rel, mtime),
+                        )
+                        updated += 1
+        finally:
+            conn.close()
+        return updated
+
+    def search(self, query: str, limit: int = 5) -> list[str]:
+        """Search the persistent FTS5 index by BM25."""
+        safe_q = " OR ".join(t for t in query.split() if t.replace("_", "").isalnum())
+        if not safe_q:
+            return []
+        conn = sqlite3.connect(self.db_path)
+        try:
+            cur = conn.execute(
+                "SELECT path FROM code_fts WHERE code_fts MATCH ? ORDER BY bm25(code_fts) LIMIT ?",
+                (safe_q, limit),
+            )
+            return [r[0] for r in cur.fetchall()]
+        finally:
+            conn.close()
