@@ -71,6 +71,22 @@ class MCPClient:
         if self._url:
             headers: dict[str, str] = dict(getattr(self.config, "headers", {}) or {})
             token = getattr(self.config, "auth_token", None)
+            if not token:
+                token_url = getattr(self.config, "oauth_token_url", None)
+                client_id = getattr(self.config, "oauth_client_id", None)
+                client_secret = getattr(self.config, "oauth_client_secret", None)
+                if token_url and client_id and client_secret:
+                    async with httpx.AsyncClient(timeout=15.0) as auth_client:
+                        tok_resp = await auth_client.post(
+                            token_url,
+                            data={
+                                "grant_type": "client_credentials",
+                                "client_id": client_id,
+                                "client_secret": client_secret,
+                            },
+                        )
+                        tok_resp.raise_for_status()
+                        token = tok_resp.json().get("access_token")
             if token and "Authorization" not in headers:
                 headers["Authorization"] = f"Bearer {token}"
             self._http = httpx.AsyncClient(timeout=15.0, headers=headers)
@@ -89,9 +105,17 @@ class MCPClient:
         self._req_id += 1
         req_obj = {"jsonrpc": "2.0", "id": self._req_id, "method": method, "params": params}
         if self._http and self._url:
-            resp = await self._http.post(self._url, json=req_obj)
+            resp = await self._http.post(
+                self._url,
+                json=req_obj,
+                headers={"Accept": "application/json, text/event-stream"},
+            )
             resp.raise_for_status()
-            data = resp.json()
+            ctype = resp.headers.get("content-type", "")
+            if "text/event-stream" in ctype:
+                data = self._parse_sse_json(resp.text)
+            else:
+                data = resp.json()
             if "error" in data:
                 raise RuntimeError(f"MCP error: {data['error']}")
             return data.get("result", {})
@@ -108,6 +132,17 @@ class MCPClient:
         if "error" in data:
             raise RuntimeError(f"MCP error: {data['error']}")
         return data.get("result", {})
+
+    @staticmethod
+    def _parse_sse_json(body: str) -> dict[str, Any]:
+        """Extract the last JSON-RPC payload from an SSE text/event-stream response."""
+        last_data: dict[str, Any] = {}
+        for line in body.splitlines():
+            if line.startswith("data:"):
+                payload = line[5:].strip()
+                if payload and payload != "[DONE]":
+                    last_data = json.loads(payload)
+        return last_data
 
     async def list_tools(self) -> list[dict[str, Any]]:
         res = await self._rpc("tools/list", {})

@@ -103,6 +103,14 @@ async def test_browser_inspect_live_data_url(tmp_path: Path) -> None:
     assert (tmp_path / "shot.png").is_file()
 
 
+def test_mcp_parse_sse_json() -> None:
+    from devagent.mcp.client import MCPClient
+
+    sse_body = 'event: message\ndata: {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "ping"}]}}\n\n'
+    parsed = MCPClient._parse_sse_json(sse_body)
+    assert parsed["result"]["tools"][0]["name"] == "ping"
+
+
 def test_compact_oversized_single_message() -> None:
     cm = ContextManager(max_context_tokens=200)
     msgs = [
