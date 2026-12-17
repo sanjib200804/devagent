@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+import yaml
 
 
 @dataclass
@@ -12,6 +14,7 @@ class SkillInfo:
     description: str
     path: Path | None = None
     builtin_content: str | None = None
+    allowed_tools: list[str] = field(default_factory=list)
 
 
 DEFAULT_SKILLS: dict[str, tuple[str, str]] = {
@@ -45,13 +48,33 @@ def discover_skills(workspace: Path) -> list[SkillInfo]:
             continue
         for skill_md in root.glob("*/SKILL.md"):
             name = skill_md.parent.name
-            first_line = ""
-            for line in skill_md.read_text(encoding="utf-8", errors="replace").splitlines():
-                stripped = line.strip()
-                if stripped and not stripped.startswith("---") and not stripped.startswith("#"):
-                    first_line = stripped[:120]
-                    break
-            skills.append(SkillInfo(name=name, description=first_line, path=skill_md))
+            description = ""
+            allowed_tools: list[str] = []
+            raw = skill_md.read_text(encoding="utf-8", errors="replace")
+            if raw.startswith("---"):
+                parts = raw.split("---", 2)
+                if len(parts) == 3:
+                    meta = yaml.safe_load(parts[1]) or {}
+                    if isinstance(meta, dict):
+                        name = str(meta.get("name", name))
+                        description = str(meta.get("description", ""))
+                        at = meta.get("allowed-tools") or meta.get("allowed_tools") or []
+                        if isinstance(at, list):
+                            allowed_tools = [str(x) for x in at]
+            if not description:
+                for line in raw.splitlines():
+                    stripped = line.strip()
+                    if stripped and not stripped.startswith("---") and not stripped.startswith("#"):
+                        description = stripped[:120]
+                        break
+            skills.append(
+                SkillInfo(
+                    name=name,
+                    description=description,
+                    path=skill_md,
+                    allowed_tools=allowed_tools,
+                )
+            )
     return skills
 
 

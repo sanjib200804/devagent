@@ -128,3 +128,20 @@ def test_auto_memory_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
     mem.clear()
     assert mem.load_context() == ""
+
+
+def test_skill_frontmatter_parsing(tmp_path: Path) -> None:
+    from devagent.skills.loader import discover_skills, load_skill
+
+    skill_dir = tmp_path / ".devagent" / "skills" / "deploy-staging"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: deploy-staging\ndescription: Deploy to staging\nallowed-tools: [execute_command, read_file]\n---\n\n# Steps\n1. Run tests\n",
+        encoding="utf-8",
+    )
+    skills = {s.name: s for s in discover_skills(tmp_path)}
+    assert "deploy-staging" in skills
+    s = skills["deploy-staging"]
+    assert s.description == "Deploy to staging"
+    assert s.allowed_tools == ["execute_command", "read_file"]
+    assert "1. Run tests" in load_skill(s)
