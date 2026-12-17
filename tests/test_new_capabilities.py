@@ -193,3 +193,46 @@ def test_apply_selected_hunks() -> None:
     # Accept only hunk 0 (a = 10), reject hunk 1 (c = 30)
     res = apply_selected_hunks(orig, upd, accepted_indices={0})
     assert res == "a = 10\nb = 2\nc = 3\n"
+
+
+async def test_max_budget_usd_stops_cleanly(tmp_path: Path) -> None:
+    from devagent.engine.agent import AgentEngine
+    from devagent.providers.types import TokenUsage
+    from devagent.tools import build_default_registry
+
+    provider = MockProvider(
+        responses=[
+            LLMResponse(
+                content="Step 1",
+                usage=TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150, estimated_cost_usd=0.60),
+            ),
+            LLMResponse(content="Step 2"),
+        ]
+    )
+    engine = AgentEngine(
+        provider=provider,
+        registry=build_default_registry(),
+        ctx=ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True)),
+        max_budget_usd=0.50,
+    )
+    engine.total_usage.estimated_cost_usd = 0.50
+    res = await engine.run("hello")
+    assert "reached max budget ($0.50)" in res.final_text
+
+
+async def test_race_specialists_returns_winner(tmp_path: Path) -> None:
+    from devagent.engine.subagents import race_specialists
+    from devagent.tools import build_default_registry
+
+    provider = MockProvider(responses=[LLMResponse(content="Winner output"), LLMResponse(content="Second output")])
+    res = await race_specialists(
+        role_name="explorer",
+        task="Inspect",
+        provider=provider,
+        registry=build_default_registry(),
+        ctx=ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True)),
+        n=2,
+        use_worktree=False,
+    )
+    assert not res.cancelled
+    assert res.final_text in ("Winner output", "Second output")

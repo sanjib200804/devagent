@@ -151,3 +151,45 @@ async def run_parallel_specialists(
         for role, task in tasks
     ]
     return list(await asyncio.gather(*coros))
+
+
+async def race_specialists(
+    role_name: str,
+    task: str,
+    provider: BaseProvider,
+    registry: ToolRegistry,
+    ctx: ToolContext,
+    n: int = 2,
+    max_turns: int = 12,
+    use_worktree: bool = True,
+) -> AgentResult:
+    """Run `n` specialist subagents concurrently and return the first completed non-cancelled result."""
+    tasks = [
+        asyncio.create_task(
+            run_specialist(
+                role_name=role_name,
+                task=task,
+                provider=provider,
+                registry=registry,
+                ctx=ctx,
+                max_turns=max_turns,
+                use_worktree=use_worktree,
+            )
+        )
+        for _ in range(max(1, n))
+    ]
+    winner: AgentResult | None = None
+    try:
+        for coro in asyncio.as_completed(tasks):
+            res = await coro
+            if not res.cancelled:
+                winner = res
+                break
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    if winner is not None:
+        return winner
+    return AgentResult(final_text="All racing specialists were cancelled.", turns=0, cancelled=True)

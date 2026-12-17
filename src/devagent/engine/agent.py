@@ -56,6 +56,8 @@ class AgentEngine:
         checkpoints: CheckpointManager | None = None,
         hooks: HookRunner | None = None,
         verify_on_edit: bool = False,
+        max_budget_usd: float | None = None,
+        auto_memory: bool = False,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -65,6 +67,8 @@ class AgentEngine:
         self.checkpoints = checkpoints or CheckpointManager()
         self.hooks = hooks or HookRunner(ctx.workspace)
         self.verify_on_edit = verify_on_edit
+        self.max_budget_usd = max_budget_usd
+        self.auto_memory = auto_memory
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
             max_context_tokens=provider.capabilities.context_window
@@ -116,6 +120,12 @@ class AgentEngine:
         verified_after_edit = False
 
         for turn in range(1, self.max_turns + 1):
+            if self.max_budget_usd is not None and self.total_usage.estimated_cost_usd >= self.max_budget_usd:
+                return AgentResult(
+                    final_text=f"Stopped: reached max budget (${self.max_budget_usd:.2f}).",
+                    turns=turn - 1,
+                    usage=self.total_usage,
+                )
             if self._cancel_event.is_set():
                 return AgentResult(
                     final_text="Cancelled by user.",
@@ -246,6 +256,10 @@ class AgentEngine:
                 await self.hooks.run_event("post_edit")
             if any(tc.name == "execute_tests" and not res.is_error for tc, res in zip(resp.tool_calls, results, strict=True)):
                 verified_after_edit = True
+                if self.auto_memory:
+                    from devagent.memory.project_memory import AutoMemory
+
+                    AutoMemory(self.ctx.workspace).append("Verified passing test run.")
             for tc, res in zip(resp.tool_calls, results, strict=True):
                 if tc.name == "read_file" and not res.is_error:
                     target = tc.arguments.get("path")
