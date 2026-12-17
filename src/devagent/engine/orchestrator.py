@@ -56,6 +56,7 @@ class Orchestrator:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
+        self.board = MessageBoard()
 
     @staticmethod
     def validate_dag(nodes: list[SubtaskNode]) -> None:
