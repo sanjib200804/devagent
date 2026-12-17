@@ -455,6 +455,20 @@ async def _run_async(
     def _clear_screen(event: object) -> None:
         console.clear()
 
+    @kb.add("c-g")
+    def _open_editor(event: object) -> None:
+        import os
+        import subprocess
+        import tempfile
+
+        editor = os.environ.get("EDITOR", "notepad" if os.name == "nt" else "vi")
+        with tempfile.NamedTemporaryFile(suffix=".md", delete=False, mode="w", encoding="utf-8") as tf:
+            tf.write(event.current_buffer.text)  # type: ignore[attr-defined]
+            tmp_name = tf.name
+        subprocess.run([editor, tmp_name], check=False)
+        event.current_buffer.text = Path(tmp_name).read_text(encoding="utf-8").strip()  # type: ignore[attr-defined]
+        Path(tmp_name).unlink(missing_ok=True)
+
     ps: PromptSession[str] = PromptSession(completer=completer, key_bindings=kb)
 
     while True:
