@@ -212,11 +212,11 @@ async def _handle_slash_command(
         from devagent.memory.project_memory import AutoMemory
 
         mem = AutoMemory(workspace)
-        if len(parts) >= 2 and parts[1] == "clear":
+        if arg == "clear":
             mem.clear()
             console.print("[yellow]Cleared auto-memory.[/yellow]")
-        elif len(parts) >= 3 and parts[1] == "add":
-            mem.append(" ".join(parts[2:]))
+        elif arg.startswith("add ") and arg[4:].strip():
+            mem.append(arg[4:].strip())
             console.print(f"[green]Saved to {mem.path}[/green]")
         else:
             content = mem.load_context()
