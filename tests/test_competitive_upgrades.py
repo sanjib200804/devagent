@@ -88,3 +88,43 @@ def test_os_sandbox_wrapper(tmp_path: Path) -> None:
 
     argv = wrap_sandboxed_command("echo hi", tmp_path, "read-only")
     assert isinstance(argv, list) and len(argv) >= 2
+
+
+@pytest.mark.asyncio
+async def test_parallel_specialists_runs_multiple_agents(tmp_path: Path) -> None:
+    from devagent.engine.subagents import run_parallel_specialists
+    from devagent.providers.types import LLMResponse, ProviderCapabilities, TokenUsage
+    from devagent.tools.base import ToolContext, ToolRegistry
+
+    class FakeProvider:
+        capabilities = ProviderCapabilities()
+
+        async def complete(self, *args: object, **kwargs: object) -> LLMResponse:
+            return LLMResponse(text="done", tool_calls=[], usage=TokenUsage())
+
+    ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
+    results = await run_parallel_specialists(
+        [("explorer", "t1"), ("explorer", "t2"), ("explorer", "t3")],
+        FakeProvider(),  # type: ignore[arg-type]
+        ToolRegistry(),
+        ctx,
+        use_worktree=False,
+    )
+    assert len(results) == 3
+    assert all(isinstance(r.final_text, str) for r in results)
+
+
+def test_auto_memory_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from devagent.memory.project_memory import AutoMemory
+
+    mem = AutoMemory(tmp_path, base_dir=tmp_path / "mem_root")
+    mem.append("Use pytest for testing")
+    mem.append("Use pytest for testing")  # deduplicated
+    assert "Use pytest for testing" in mem.load_context()
+
+    monkeypatch.setenv("DEVAGENT_DISABLE_AUTO_MEMORY", "1")
+    assert mem.load_context() == ""
+    monkeypatch.delenv("DEVAGENT_DISABLE_AUTO_MEMORY")
+
+    mem.clear()
+    assert mem.load_context() == ""

@@ -53,6 +53,7 @@ SLASH_COMMANDS = [
     "/skills",
     "/mcp",
     "/swarm",
+    "/memory",
     "/cost",
     "/diff",
     "/undo",
@@ -184,6 +185,20 @@ async def _handle_slash_command(
             console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
     elif cmd == "/cost":
         render_usage(engine.total_usage)
+    elif cmd == "/memory":
+        from devagent.memory.project_memory import AutoMemory
+
+        mem = AutoMemory(workspace)
+        if len(parts) >= 2 and parts[1] == "clear":
+            mem.clear()
+            console.print("[yellow]Cleared auto-memory.[/yellow]")
+        elif len(parts) >= 3 and parts[1] == "add":
+            mem.append(" ".join(parts[2:]))
+            console.print(f"[green]Saved to {mem.path}[/green]")
+        else:
+            content = mem.load_context()
+            console.print(f"[dim]Memory file: {mem.path}[/dim]")
+            console.print(content or "(empty)")
     elif cmd == "/swarm":
         raw_tasks = " ".join(parts[1:]).strip()
         if not raw_tasks:
