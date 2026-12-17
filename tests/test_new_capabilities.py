@@ -85,6 +85,24 @@ def test_windows_docker_sandbox_enforced(tmp_path: Path, monkeypatch: pytest.Mon
     assert sandbox_status() == "enforced:docker"
 
 
+async def test_browser_inspect_live_data_url(tmp_path: Path) -> None:
+    pytest.importorskip("playwright.async_api")
+    tool = BrowserInspectTool()
+    ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
+    out = await tool.run(
+        BrowserInspectArgs(
+            url="data:text/html,<title>Demo</title><body><h1 id='h'>Hello</h1></body>",
+            selector="#h",
+            screenshot_path="shot.png",
+        ),
+        ctx,
+    )
+    assert not out.is_error
+    assert "Title: Demo" in out.content
+    assert "Hello" in out.content
+    assert (tmp_path / "shot.png").is_file()
+
+
 def test_compact_oversized_single_message() -> None:
     cm = ContextManager(max_context_tokens=200)
     msgs = [
