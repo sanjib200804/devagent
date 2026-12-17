@@ -33,6 +33,22 @@ class SubtaskResult:
     attempts: int
 
 
+class MessageBoard:
+    """Thread-safe/async-safe shared message board for agent-to-agent communication."""
+
+    def __init__(self) -> None:
+        self._messages: list[tuple[str, str, str]] = []
+        self._lock = asyncio.Lock()
+
+    async def post(self, sender: str, recipient: str, content: str) -> None:
+        async with self._lock:
+            self._messages.append((sender, recipient, content))
+
+    async def read_for(self, recipient: str) -> list[tuple[str, str]]:
+        async with self._lock:
+            return [(s, c) for s, r, c in self._messages if r in (recipient, "*")]
+
+
 class Orchestrator:
     """Supervisor that executes a DAG of specialist subagents safely."""
 

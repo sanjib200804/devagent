@@ -93,6 +93,8 @@ class LiteLLMAdapter(BaseProvider):
         if tools and self._caps.supports_tool_calling:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
+        if self.config.provider in ("anthropic", "gemini") and messages:
+            kwargs["cache_control_injection_points"] = [{"location": "message", "role": "system"}]
         return kwargs
 
     @staticmethod

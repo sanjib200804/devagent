@@ -1,6 +1,7 @@
 """Tool registry builder."""
 
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput, ToolRegistry
+from devagent.tools.browser import BrowserInspectTool
 from devagent.tools.filesystem import (
     CreateFileTool,
     DeleteFileTool,
@@ -92,6 +93,7 @@ def build_default_registry() -> ToolRegistry:
         InstallSkillTool,
         FetchUrlTool,
         WebSearchTool,
+        BrowserInspectTool,
     ):
         reg.register(tool_cls())
     return reg

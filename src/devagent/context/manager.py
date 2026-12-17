@@ -184,3 +184,38 @@ class ContextManager:
             content="[Compacted Earlier Conversation]\n" + "\n".join(preserved[:25]),
         )
         return [*system_msgs, summary_msg, *recent]
+
+    async def compact_messages_async(
+        self,
+        messages: list[Message],
+        provider: object | None = None,
+        keep_recent: int = 10,
+    ) -> list[Message]:
+        """Compact older messages using an LLM summarizer when available, falling back to heuristic."""
+        compacted = self.compact_messages(messages, keep_recent=keep_recent)
+        if provider is None or not hasattr(provider, "complete"):
+            return compacted
+        if len(compacted) == len(messages):
+            return compacted
+        # Summarize the heuristic compacted block with the provider
+        for idx, m in enumerate(compacted):
+            if m.role == Role.SYSTEM and m.content and m.content.startswith("[Compacted Earlier Conversation]"):
+                try:
+                    resp = await provider.complete(
+                        [
+                            Message(
+                                role=Role.SYSTEM,
+                                content="Summarize the following conversation history concisely, preserving all decisions, file paths, and requirements.",
+                            ),
+                            Message(role=Role.USER, content=m.content),
+                        ]
+                    )
+                    if resp.content:
+                        compacted[idx] = Message(
+                            role=Role.SYSTEM,
+                            content=f"[Compacted Earlier Conversation]\n{resp.content.strip()}",
+                        )
+                except Exception:
+                    pass
+                break
+        return compacted
