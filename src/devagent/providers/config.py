@@ -103,23 +103,4 @@ def load_config(workspace: Path | None = None) -> devagentConfig:
                 merged[key] = val
 
     cfg = devagentConfig.model_validate(merged)
-    if not cfg.models:
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            cfg.models["claude"] = ModelConfig(
-                provider="anthropic",
-                model="claude-3-5-sonnet-20241022",
-                api_key=os.environ["ANTHROPIC_API_KEY"],
-            )
-        if os.environ.get("GEMINI_API_KEY"):
-            cfg.models["gemini"] = ModelConfig(
-                provider="gemini",
-                model="gemini-3.5-flash-lite",
-                api_key=os.environ["GEMINI_API_KEY"],
-            )
-        if os.environ.get("OPENAI_API_KEY"):
-            cfg.models["openai"] = ModelConfig(
-                provider="openai",
-                model="gpt-4o",
-                api_key=os.environ["OPENAI_API_KEY"],
-            )
     return cfg
