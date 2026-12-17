@@ -228,6 +228,10 @@ class AgentEngine:
             ):
                 await self.hooks.run_event("post_edit")
             for tc, res in zip(resp.tool_calls, results, strict=True):
+                if tc.name == "read_file" and not res.is_error:
+                    target = tc.arguments.get("path")
+                    if isinstance(target, str):
+                        self.context_mgr.record_inspected_file(target, res.content)
                 truncated = self.context_mgr.truncate_tool_output(res.tool_call_id, res.content)
                 if self.callbacks.on_tool_end:
                     self.callbacks.on_tool_end(tc, truncated, res.is_error)
