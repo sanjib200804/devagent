@@ -90,6 +90,8 @@ class AgentEngine:
             f"{mode_note}\n"
             "Be efficient: for repository overview questions, inspect the structure and key entry "
             "points (e.g. README, main, config) rather than reading every file.\n"
+            "When you need to read multiple files or run multiple independent searches, call those "
+            "read-only tools in parallel in a single turn.\n"
             "For complex multi-file or unfamiliar-codebase tasks, proactively use delegate_subagent "
             "(explorer, planner, coder, tester, debugger, reviewer) to offload focused subtasks.\n"
             "Format your responses cleanly for a terminal without raw markdown heading hashes (##, ###).\n"
