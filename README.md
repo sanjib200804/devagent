@@ -5,13 +5,23 @@
 [![Typing SVG](https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=22&pause=1000&color=38BDF8&center=true&vCenter=true&width=650&lines=Autonomous+Coding+CLI+Agent;Multi-Provider+via+LiteLLM+(Claude+%7C+Gemini+%7C+Local);Granular+Permissions+%2B+Hooks+%2B+MCP+%2B+Subagents)](https://github.com/sanjib200804/devagent)
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-55%20Passed-10B981?style=for-the-badge&logo=pytest&logoColor=white)](#)
+[![Tests](https://img.shields.io/badge/Tests-66%20Passed-10B981?style=for-the-badge&logo=pytest&logoColor=white)](#)
 [![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?style=for-the-badge&logo=ruff&logoColor=black)](#)
 [![Docs](https://img.shields.io/badge/Interactive%20Docs-Open%20HTML-A78BFA?style=for-the-badge)](docs/index.html)
 
 **Production-grade autonomous coding CLI agent** built with Python 3.11+, Typer, Rich, Prompt Toolkit, LiteLLM, Pydantic v2, Tree-sitter, and SQLite.
 
 </div>
+
+---
+
+## 🧠 Architecture & Capabilities
+
+- **Engine & Orchestration**: Multi-turn `AgentEngine` (Plan/Execution modes, loop detection), `ToolScheduler` (concurrent read-only batching + sequential writes), and DAG `Orchestrator` with file-ownership conflict detection and shared `MessageBoard`.
+- **Context & Memory**: `ContextManager` with oversized-message truncation, LLM-backed `compact_messages_async()`, SQLite FTS5/BM25 `search_code_fts()`, SQLite `SessionStore`, `ProjectMemory`, and `CheckpointManager`.
+- **Tools & Browser**: Filesystem, Git, Terminal, Tree-sitter intelligence, `MCPClient` (stdio + HTTP/Bearer auth), and `browser_inspect` (optional Playwright navigation, click, fill, console errors, screenshots).
+- **Security**: `PermissionManager` allow/deny/ask rules, workspace path/symlink boundary checks, secret redaction, and OS sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, explicit degraded status on Windows).
+- **Audit & Benchmarks**: See [`audit_report/`](audit_report/EXECUTIVE_SUMMARY.md) for the competitive audit, gap analysis, and verification results.
 
 ---
 
