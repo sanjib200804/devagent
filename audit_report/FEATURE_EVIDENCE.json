@@ -2,8 +2,8 @@
   "audit_version": "1.0",
   "project": "devagent-cli",
   "scores": {
-    "implementation_coverage": 61.8,
-    "verified_functional_reliability": 48.4
+    "implementation_coverage": 74.2,
+    "verified_functional_reliability": 58.6
   },
   "features": [
     {
@@ -62,14 +62,14 @@
       "id": "BRW-01",
       "name": "Browser & computer automation",
       "category": "Browser automation",
-      "status": "MISSING",
-      "source_files": [],
-      "symbols": [],
-      "test_ids": [],
-      "test_status": "NOT_RUN",
-      "evidence": "No browser tools or Playwright/CDP integration found.",
-      "limitations": "Cannot test web UIs or capture screenshots.",
-      "recommended_action": "Add Playwright or Chrome DevTools MCP integration."
+      "status": "PARTIAL",
+      "source_files": ["src/devagent/tools/browser.py"],
+      "symbols": ["BrowserInspectTool"],
+      "test_ids": ["test_browser_inspect_handles_missing_playwright"],
+      "test_status": "PASS",
+      "evidence": "Playwright-backed browser_inspect tool implemented and registered.",
+      "limitations": "Requires optional playwright install; no interactive click/form-fill yet.",
+      "recommended_action": "Add click/type actions if full browser automation is needed."
     }
   ]
 }

@@ -90,7 +90,7 @@ def search_code_fts(workspace: Path, query: str, limit: int = 5) -> list[str]:
                     except OSError:
                         continue
         conn.executemany("INSERT INTO files_fts (path, content) VALUES (?, ?)", rows)
-        safe_q = " OR ".join(t for t in query.split() if t.isalnum())
+        safe_q = " OR ".join(t for t in query.split() if t.replace("_", "").isalnum())
         if not safe_q:
             conn.close()
             return []
