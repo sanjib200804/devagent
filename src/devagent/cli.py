@@ -46,6 +46,7 @@ SLASH_COMMANDS = [
     "/plan",
     "/execute",
     "/compact",
+    "/context",
     "/clear",
     "/resume",
     "/permissions",
@@ -185,6 +186,15 @@ async def _handle_slash_command(
             console.print(f"Configured MCP servers: {list(cfg.mcp_servers.keys())}")
     elif cmd == "/cost":
         render_usage(engine.total_usage)
+    elif cmd == "/context":
+        used = engine.context.total_tokens(engine.history)
+        limit = engine.context.max_context_tokens
+        pct = (used / limit * 100) if limit else 0.0
+        console.print(
+            f"[cyan]Context:[/cyan] {used:,} / {limit:,} tokens ({pct:.1f}%) "
+            f"| Messages: {len(engine.history)} "
+            f"| Inspected files: {len(engine.context.inspected_files)}"
+        )
     elif cmd == "/memory":
         from devagent.memory.project_memory import AutoMemory
 
