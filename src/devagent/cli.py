@@ -518,9 +518,11 @@ async def _run_async(
             console.print("\n[yellow]Cancelled.[/yellow]")
         except Exception as exc:
             msg = str(exc)
-            if "context" in msg.lower() or "token" in msg.lower():
+            if "auth" not in msg.lower() and "api key" not in msg.lower() and (
+                "context" in msg.lower() or "token" in msg.lower()
+            ):
                 console.print("\n[yellow]Context limit reached — auto-compacting and retrying...[/yellow]")
-                engine.history = engine.context.compact_messages(engine.history)
+                engine.history = engine.context_mgr.compact_messages(engine.history)
                 try:
                     res = await engine.run(_expand_at_files(text, workspace), stream=True)
                     console.print()
