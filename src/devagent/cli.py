@@ -189,8 +189,8 @@ async def _handle_slash_command(
     elif cmd == "/cost":
         render_usage(engine.total_usage)
     elif cmd == "/context":
-        used = engine.context.total_tokens(engine.history)
-        limit = engine.context.max_context_tokens
+        used = engine.context_mgr.total_tokens(engine.history)
+        limit = engine.context_mgr.max_context_tokens
         pct = (used / limit * 100) if limit else 0.0
         console.print(
             f"[cyan]Context:[/cyan] {used:,} / {limit:,} tokens ({pct:.1f}%) "
