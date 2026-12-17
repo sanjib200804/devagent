@@ -69,7 +69,11 @@ class MCPClient:
 
     async def connect(self) -> None:
         if self._url:
-            self._http = httpx.AsyncClient(timeout=15.0)
+            headers: dict[str, str] = dict(getattr(self.config, "headers", {}) or {})
+            token = getattr(self.config, "auth_token", None)
+            if token and "Authorization" not in headers:
+                headers["Authorization"] = f"Bearer {token}"
+            self._http = httpx.AsyncClient(timeout=15.0, headers=headers)
             await self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
             return
         self._proc = await asyncio.create_subprocess_exec(

@@ -87,7 +87,6 @@ def build_default_registry() -> ToolRegistry:
         InspectImportsTool,
         InspectSymbolsTool,
         InspectProjectStructureTool,
-        BuildRepoMapTool,
         InspectConfigurationTool,
         FindReferencesTool,
         InstallSkillTool,

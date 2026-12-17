@@ -38,5 +38,15 @@ def wrap_sandboxed_command(command: str, workspace: Path, sandbox_mode: str = "w
         return ["sandbox-exec", "-p", profile, "sh", "-c", command]
 
     if sys.platform == "win32":
-        return ["powershell", "-NoProfile", "-Command", command]
+        if sandbox_mode == "read-only":
+            return [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Restricted",
+                "-Command",
+                command,
+            ]
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
     return ["sh", "-c", command]

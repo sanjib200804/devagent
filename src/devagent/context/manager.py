@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -69,6 +70,41 @@ def retrieve_relevant_files(workspace: Path, query: str, limit: int = 5) -> list
     return [rel for _, rel in scored[:limit]]
 
 
+def search_code_fts(workspace: Path, query: str, limit: int = 5) -> list[str]:
+    """Rank workspace files by BM25 using an in-memory SQLite FTS5 index."""
+    ws = workspace.resolve()
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE VIRTUAL TABLE files_fts USING fts5(path, content)")
+        rows: list[tuple[str, str]] = []
+        for dirpath, dirnames, filenames in os.walk(ws):
+            dirnames[:] = [
+                d for d in dirnames if d not in {".git", ".venv", "node_modules", "__pycache__"}
+            ]
+            for fname in filenames:
+                fp = Path(dirpath) / fname
+                if fp.suffix in {".py", ".ts", ".js", ".go", ".rs", ".md", ".yaml", ".json"}:
+                    try:
+                        text = fp.read_text(encoding="utf-8", errors="ignore")[:8000]
+                        rows.append((str(fp.relative_to(ws)), text))
+                    except OSError:
+                        continue
+        conn.executemany("INSERT INTO files_fts (path, content) VALUES (?, ?)", rows)
+        safe_q = " OR ".join(t for t in query.split() if t.isalnum())
+        if not safe_q:
+            conn.close()
+            return []
+        cur = conn.execute(
+            "SELECT path FROM files_fts WHERE files_fts MATCH ? ORDER BY bm25(files_fts) LIMIT ?",
+            (safe_q, limit),
+        )
+        res = [r[0] for r in cur.fetchall()]
+        conn.close()
+        return res
+    except sqlite3.OperationalError:
+        return retrieve_relevant_files(workspace, query, limit=limit)
+
+
 class ContextManager:
     """Manages conversation history within a model-specific token budget."""
 
@@ -122,16 +158,18 @@ class ContextManager:
     def compact_messages(self, messages: list[Message], keep_recent: int = 10) -> list[Message]:
         """Deduplicate and compact older messages while preserving decisions and recent context."""
         messages = self.deduplicate_tool_outputs(messages)
-        if self.total_tokens(messages) <= int(self.max_context_tokens * 0.80) or len(messages) <= keep_recent + 1:
+        budget = int(self.max_context_tokens * 0.80)
+        if self.total_tokens(messages) <= budget:
             return messages
 
         system_msgs = [m for m in messages if m.role == Role.SYSTEM][:1]
         non_system = [m for m in messages if m.role != Role.SYSTEM]
-        if len(non_system) <= keep_recent:
+        effective_keep = min(keep_recent, max(2, len(non_system) // 2))
+        if len(non_system) <= effective_keep:
             return messages
 
-        older = non_system[:-keep_recent]
-        recent = non_system[-keep_recent:]
+        older = non_system[:-effective_keep]
+        recent = non_system[-effective_keep:]
         preserved: list[str] = []
         for m in older:
             if not m.content:

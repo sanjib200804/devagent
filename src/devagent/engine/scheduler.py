@@ -64,15 +64,24 @@ class ToolScheduler:
 
                 if to_run:
                     outputs = await asyncio.gather(
-                        *(self.registry.execute(c.name, c.arguments, ctx) for _, c in to_run)
+                        *(self.registry.execute(c.name, c.arguments, ctx) for _, c in to_run),
+                        return_exceptions=True,
                     )
                     for (idx, c), out in zip(to_run, outputs, strict=True):
-                        results[idx] = ToolResult(
-                            tool_call_id=c.id,
-                            name=c.name,
-                            content=out.content,
-                            is_error=out.is_error,
-                        )
+                        if isinstance(out, BaseException):
+                            results[idx] = ToolResult(
+                                tool_call_id=c.id,
+                                name=c.name,
+                                content=f"Tool {c.name} failed: {out}",
+                                is_error=True,
+                            )
+                        else:
+                            results[idx] = ToolResult(
+                                tool_call_id=c.id,
+                                name=c.name,
+                                content=out.content,
+                                is_error=out.is_error,
+                            )
             else:
                 out = await self.registry.execute(tc.name, tc.arguments, ctx)
                 results[i] = ToolResult(
