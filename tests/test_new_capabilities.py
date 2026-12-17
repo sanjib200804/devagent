@@ -140,3 +140,20 @@ async def test_scheduler_partial_parallel_failure_preserves_success(tmp_path: Pa
     assert [r.tool_call_id for r in res] == ["c1", "c2"]
     assert not res[0].is_error and "hello" in res[0].content
     assert res[1].is_error
+
+
+def test_analyze_impact_finds_callers(tmp_path: Path) -> None:
+    from devagent.tools.intelligence import analyze_impact
+
+    (tmp_path / "core.py").write_text("def compute_hash():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "test_core.py").write_text("from core import compute_hash\n", encoding="utf-8")
+    (tmp_path / "unrelated.py").write_text("x = 42\n", encoding="utf-8")
+    impacted = analyze_impact(tmp_path, "compute_hash")
+    assert impacted == ["core.py", "test_core.py"]
+
+
+def test_render_diff_preview_handles_empty_and_diff() -> None:
+    from devagent.ui.terminal import render_diff_preview
+
+    render_diff_preview("")
+    render_diff_preview("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a=1\n+a=2\n")

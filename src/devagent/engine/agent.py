@@ -55,6 +55,7 @@ class AgentEngine:
         callbacks: AgentCallbacks | None = None,
         checkpoints: CheckpointManager | None = None,
         hooks: HookRunner | None = None,
+        verify_on_edit: bool = False,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -63,6 +64,7 @@ class AgentEngine:
         self.callbacks = callbacks or AgentCallbacks()
         self.checkpoints = checkpoints or CheckpointManager()
         self.hooks = hooks or HookRunner(ctx.workspace)
+        self.verify_on_edit = verify_on_edit
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
             max_context_tokens=provider.capabilities.context_window
@@ -110,6 +112,8 @@ class AgentEngine:
 
         tools_schema = self.registry.to_openai_tools()
         recent_signatures: list[str] = []
+        edited_any = False
+        verified_after_edit = False
 
         for turn in range(1, self.max_turns + 1):
             if self._cancel_event.is_set():
@@ -166,6 +170,17 @@ class AgentEngine:
             self.history.append(assistant_msg)
 
             if not resp.tool_calls:
+                if self.verify_on_edit and edited_any and not verified_after_edit and self.registry.get("execute_tests"):
+                    test_res = await self.registry.execute("execute_tests", {}, self.ctx)
+                    verified_after_edit = True
+                    if test_res.is_error:
+                        self.history.append(
+                            Message(
+                                role=Role.USER,
+                                content=f"[Auto-Verification Failed]\n{test_res.content[:2000]}\nPlease fix the failing tests before finishing.",
+                            )
+                        )
+                        continue
                 return AgentResult(
                     final_text=resp.content or "",
                     turns=turn,
@@ -226,7 +241,11 @@ class AgentEngine:
                 and not res.is_error
                 for tc, res in zip(resp.tool_calls, results, strict=True)
             ):
+                edited_any = True
+                verified_after_edit = False
                 await self.hooks.run_event("post_edit")
+            if any(tc.name == "execute_tests" and not res.is_error for tc, res in zip(resp.tool_calls, results, strict=True)):
+                verified_after_edit = True
             for tc, res in zip(resp.tool_calls, results, strict=True):
                 if tc.name == "read_file" and not res.is_error:
                     target = tc.arguments.get("path")

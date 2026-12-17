@@ -156,3 +156,13 @@ async def prompt_permission(category: PermissionCategory, tool_name: str, summar
     if ans in ("a", "always"):
         return "always"
     return ans in ("y", "yes")
+
+
+def render_diff_preview(diff_text: str) -> None:
+    """Render a syntax-highlighted unified diff preview in the terminal."""
+    from rich.syntax import Syntax
+
+    if not diff_text.strip():
+        console.print("[dim]No changes to preview.[/dim]")
+        return
+    console.print(Syntax(diff_text, "diff", theme="monokai", line_numbers=False))

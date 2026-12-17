@@ -241,3 +241,25 @@ class InspectConfigurationTool(BaseTool):
             if (ctx.workspace / name).is_file():
                 found.append(name)
         return ToolOutput(content="\n".join(found) if found else "No instruction/config files found.")
+
+
+def analyze_impact(workspace: Path, symbol: str) -> list[str]:
+    """Return workspace-relative file paths that reference `symbol` across source and test files."""
+    if not symbol or not symbol.strip():
+        return []
+    ws = workspace.resolve()
+    impacted: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(ws):
+        dirnames[:] = [
+            d for d in dirnames if d not in {".git", ".venv", "node_modules", "__pycache__"}
+        ]
+        for fname in filenames:
+            fp = Path(dirpath) / fname
+            if fp.suffix in {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs"}:
+                try:
+                    text = fp.read_text(encoding="utf-8", errors="ignore")
+                    if symbol in text:
+                        impacted.append(str(fp.relative_to(ws)))
+                except OSError:
+                    continue
+    return sorted(impacted)
