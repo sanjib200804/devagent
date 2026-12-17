@@ -195,7 +195,7 @@ async def _handle_slash_command(
         console.print(
             f"[cyan]Context:[/cyan] {used:,} / {limit:,} tokens ({pct:.1f}%) "
             f"| Messages: {len(engine.history)} "
-            f"| Inspected files: {len(engine.context.inspected_files)}"
+            f"| Inspected files: {len(engine.context_mgr.inspected_files)}"
         )
     elif cmd == "/doctor":
         import shutil
