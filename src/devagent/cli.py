@@ -517,7 +517,20 @@ async def _run_async(
             engine.cancel()
             console.print("\n[yellow]Cancelled.[/yellow]")
         except Exception as exc:
-            console.print(f"\n[red][ERROR][/red] {exc}")
+            msg = str(exc)
+            if "context" in msg.lower() or "token" in msg.lower():
+                console.print("\n[yellow]Context limit reached — auto-compacting and retrying...[/yellow]")
+                engine.history = engine.context.compact_messages(engine.history)
+                try:
+                    res = await engine.run(_expand_at_files(text, workspace), stream=True)
+                    console.print()
+                    store.save_messages(session_id, engine.history)
+                    render_usage(res.usage)
+                    continue
+                except Exception as retry_exc:
+                    msg = str(retry_exc)
+            console.print(f"\n[red][API ERROR][/red] {msg}")
+            console.print("[dim]Tip: Check your API key, run /compact, or switch with /model <alias>.[/dim]")
 
     return 0
 
