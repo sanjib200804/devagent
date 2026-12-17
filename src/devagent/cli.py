@@ -54,6 +54,7 @@ SLASH_COMMANDS = [
     "/permissions",
     "/agents",
     "/skills",
+    "/install",
     "/mcp",
     "/swarm",
     "/memory",
@@ -222,6 +223,21 @@ async def _handle_slash_command(
             content = mem.load_context()
             console.print(f"[dim]Memory file: {mem.path}[/dim]")
             console.print(content or "(empty)")
+    elif cmd == "/install":
+        if not arg:
+            console.print("Usage: /install <raw-github-url-to-SKILL.md>")
+        else:
+            import httpx
+
+            raw_url = arg.replace("github.com/", "raw.githubusercontent.com/").replace("/blob/", "/")
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(raw_url)
+                resp.raise_for_status()
+            skill_name = raw_url.rstrip("/").split("/")[-2] if raw_url.endswith("SKILL.md") else "custom-skill"
+            dest = workspace / ".devagent" / "skills" / skill_name / "SKILL.md"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(resp.text, encoding="utf-8")
+            console.print(f"[green]Installed skill to {dest}[/green]")
     elif cmd == "/swarm":
         raw_tasks = " ".join(parts[1:]).strip()
         if not raw_tasks:
