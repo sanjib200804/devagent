@@ -372,6 +372,7 @@ async def _run_async(
     workspace: Path,
     output_format: str = "text",
     sandbox_mode: str = "workspace-write",
+    max_turns: int | None = None,
 ) -> int:
     cfg = load_config(workspace)
     if not cfg.models and prompt is None:
@@ -395,11 +396,12 @@ async def _run_async(
         on_tool_end=on_tool_end,
         on_status=on_status,
     )
+    effective_max_turns = cfg.max_turns if max_turns is None else max(0, max_turns)
     engine = AgentEngine(
         provider=provider,
         registry=registry,
         ctx=ctx,
-        max_turns=cfg.max_turns,
+        max_turns=effective_max_turns,
         callbacks=callbacks,
         checkpoints=checkpoints,
     )
@@ -581,6 +583,11 @@ def main(
         "--sandbox",
         help="Sandbox mode: read-only, workspace-write, or danger-full-access.",
     ),
+    max_turns: int | None = typer.Option(
+        None,
+        "--max-turns",
+        help="Override max agent turns (0 = unlimited; relies on loop detection and budget).",
+    ),
     workspace: Path | None = typer.Option(None, "--workspace", "-w", help="Workspace directory."),
 ) -> None:
     """devagent CLI — Autonomous Coding Agent."""
@@ -593,7 +600,7 @@ def main(
         ws = wt_dir
     code = asyncio.run(
         _run_async(
-            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox
+            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox, max_turns
         )
     )
     raise typer.Exit(code=code)

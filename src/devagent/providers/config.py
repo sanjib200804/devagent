@@ -59,7 +59,7 @@ class devagentConfig(BaseModel):
     default_model: str | None = None
     models: dict[str, ModelConfig] = Field(default_factory=dict)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
-    max_turns: int = Field(default=30, gt=0)
+    max_turns: int = Field(default=100, ge=0)
     auto_approve_read: bool = True
 
     def get_model(self, name: str | None = None) -> tuple[str, ModelConfig]:

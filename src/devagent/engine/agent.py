@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,7 +52,7 @@ class AgentEngine:
         provider: BaseProvider,
         registry: ToolRegistry,
         ctx: ToolContext,
-        max_turns: int = 30,
+        max_turns: int = 100,
         callbacks: AgentCallbacks | None = None,
         checkpoints: CheckpointManager | None = None,
         hooks: HookRunner | None = None,
@@ -71,7 +72,8 @@ class AgentEngine:
         self.auto_memory = auto_memory
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
-            max_context_tokens=provider.capabilities.context_window
+            max_context_tokens=provider.capabilities.context_window,
+            max_tool_output_chars=8_000,
         )
         self.history: list[Message] = []
         self.total_usage = TokenUsage()
@@ -104,6 +106,9 @@ class AgentEngine:
             "context window and returns only a compact summary. For single focused subtasks, use "
             "delegate_subagent (explorer, planner, coder, tester, debugger, reviewer).\n"
             "Format your responses cleanly for a terminal without raw markdown heading hashes (##, ###).\n"
+            "Minimize token usage: prefer search_content, inspect_symbols, and targeted line reads "
+            "over reading entire large files, batch independent tool calls in one turn, and use "
+            "apply_patch for multi-hunk edits instead of rewriting whole files.\n"
             "Always verify changes with real tools (tests, linters, git diff) before concluding."
         )
         return f"{base}\n\n{instructions}" if instructions else base
@@ -123,7 +128,8 @@ class AgentEngine:
         verified_after_edit = False
         total_tool_calls = 0
 
-        for turn in range(1, self.max_turns + 1):
+        turn_iter = itertools.count(1) if self.max_turns == 0 else range(1, self.max_turns + 1)
+        for turn in turn_iter:
             if self.max_budget_usd is not None and self.total_usage.estimated_cost_usd >= self.max_budget_usd:
                 return AgentResult(
                     final_text=f"Stopped: reached max budget (${self.max_budget_usd:.2f}).",
@@ -140,7 +146,8 @@ class AgentEngine:
 
             self.history = self.context_mgr.compact_messages(self.history)
             if self.callbacks.on_status:
-                self.callbacks.on_status(f"Turn {turn}/{self.max_turns} — thinking...")
+                label = f"Turn {turn}" if self.max_turns == 0 else f"Turn {turn}/{self.max_turns}"
+                self.callbacks.on_status(f"{label} — thinking...")
 
             if stream and self.provider.capabilities.supports_streaming:
                 chunks: list[str] = []
