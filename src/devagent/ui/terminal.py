@@ -75,6 +75,10 @@ def on_tool_end(tc: ToolCall, output: str, is_error: bool) -> None:
                 console.print(f"    [red]{line}[/red]")
 
 
+def on_status(message: str) -> None:
+    console.print(f"[dim cyan]{message}[/dim cyan]")
+
+
 def on_text(text: str) -> None:
     cleaned = re.sub(r"(?m)^#{1,6}\s+", "", text).replace("**", "")
     console.print(cleaned, end="", markup=False)

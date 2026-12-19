@@ -96,8 +96,8 @@ class AgentEngine:
             f"{mode_note}\n"
             "Be efficient: for repository overview questions, inspect the structure and key entry "
             "points (e.g. README, main, config) rather than reading every file.\n"
-            "When you need to read multiple files or run multiple independent searches, call those "
-            "read-only tools in parallel in a single turn.\n"
+            "When you need to read multiple files, run independent searches, or edit separate "
+            "independent files, emit those tool calls in parallel in a single turn.\n"
             "For complex multi-file or unfamiliar-codebase tasks, proactively use delegate_subagent "
             "(explorer, planner, coder, tester, debugger, reviewer) to offload focused subtasks.\n"
             "Format your responses cleanly for a terminal without raw markdown heading hashes (##, ###).\n"
@@ -118,6 +118,7 @@ class AgentEngine:
         recent_signatures: list[str] = []
         edited_any = False
         verified_after_edit = False
+        total_tool_calls = 0
 
         for turn in range(1, self.max_turns + 1):
             if self.max_budget_usd is not None and self.total_usage.estimated_cost_usd >= self.max_budget_usd:
@@ -232,6 +233,20 @@ class AgentEngine:
                     usage=self.total_usage,
                     cancelled=True,
                 )
+
+            waves = self.scheduler.plan_waves(resp.tool_calls)
+            total_tool_calls += len(resp.tool_calls)
+            if self.callbacks.on_status:
+                parallel_max = max((len(w) for w in waves), default=1)
+                if parallel_max > 1:
+                    self.callbacks.on_status(
+                        f"Tools: {len(resp.tool_calls)} call(s) · {len(waves)} wave(s) "
+                        f"(up to {parallel_max} parallel) · total: {total_tool_calls}"
+                    )
+                else:
+                    self.callbacks.on_status(
+                        f"Tools: {len(resp.tool_calls)} call(s) · total: {total_tool_calls}"
+                    )
 
             for tc in resp.tool_calls:
                 if self.callbacks.on_tool_start:

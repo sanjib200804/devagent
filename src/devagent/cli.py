@@ -26,6 +26,7 @@ from devagent.tools.git_tools import run_git
 from devagent.tools.subagent_tool import DelegateSubagentTool
 from devagent.ui.terminal import (
     console,
+    on_status,
     on_text,
     on_tool_end,
     on_tool_start,
@@ -387,7 +388,12 @@ async def _run_async(
         sandbox_mode=sandbox_mode,
     )
     ctx = ToolContext(workspace=workspace, permissions=perms)
-    callbacks = AgentCallbacks(on_text=on_text, on_tool_start=on_tool_start, on_tool_end=on_tool_end)
+    callbacks = AgentCallbacks(
+        on_text=on_text,
+        on_tool_start=on_tool_start,
+        on_tool_end=on_tool_end,
+        on_status=on_status,
+    )
     engine = AgentEngine(
         provider=provider,
         registry=registry,
