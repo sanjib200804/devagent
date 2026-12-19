@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -244,8 +245,53 @@ class ContextManager:
         return compacted
 
 
+def _chunk_file(
+    rel_path: str,
+    text: str,
+    chunk_lines: int = 120,
+    overlap_lines: int = 20,
+) -> list[tuple[int, int, str]]:
+    """Split a file into AST symbol chunks (Python) or overlapping line chunks."""
+    lines = text.splitlines()
+    if not lines:
+        return []
+    if len(lines) <= chunk_lines and rel_path.endswith(".py"):
+        return [(1, len(lines), text)]
+
+    if rel_path.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+            symbol_chunks: list[tuple[int, int, str]] = []
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    start = node.lineno
+                    end = node.end_lineno or start
+                    snippet = "\n".join(lines[start - 1 : end])
+                    symbol_chunks.append((start, end, snippet))
+            if symbol_chunks:
+                # Include module header/imports before first symbol
+                first_start = symbol_chunks[0][0]
+                if first_start > 1:
+                    preamble = "\n".join(lines[: first_start - 1]).strip()
+                    if preamble:
+                        symbol_chunks.insert(0, (1, first_start - 1, preamble))
+                return symbol_chunks
+        except SyntaxError:
+            pass
+
+    step = max(1, chunk_lines - overlap_lines)
+    chunks: list[tuple[int, int, str]] = []
+    for idx in range(0, len(lines), step):
+        start = idx + 1
+        end = min(len(lines), idx + chunk_lines)
+        chunks.append((start, end, "\n".join(lines[idx:end])))
+        if end == len(lines):
+            break
+    return chunks
+
+
 class IncrementalCodeIndex:
-    """Persistent SQLite FTS5 index (.devagent/index.db) that only re-indexes modified files."""
+    """Persistent SQLite FTS5 index (.devagent/index.db) with AST & overlapping line chunking."""
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.resolve()
@@ -260,7 +306,14 @@ class IncrementalCodeIndex:
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS file_meta (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL)"
                 )
-                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(path, content)")
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(code_fts)").fetchall()}
+                if cols and "start_line" not in cols:
+                    # Migrate legacy unchunked schema cleanly
+                    conn.execute("DROP TABLE code_fts")
+                    conn.execute("DELETE FROM file_meta")
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(path, start_line UNINDEXED, end_line UNINDEXED, content)"
+                )
         finally:
             conn.close()
 
@@ -290,9 +343,14 @@ class IncrementalCodeIndex:
                             continue
                         if existing.get(rel) == mtime:
                             continue
-                        text = fp.read_text(encoding="utf-8", errors="ignore")[:8000]
+                        text = fp.read_text(encoding="utf-8", errors="ignore")
+                        chunks = _chunk_file(rel, text)
                         conn.execute("DELETE FROM code_fts WHERE path = ?", (rel,))
-                        conn.execute("INSERT INTO code_fts (path, content) VALUES (?, ?)", (rel, text))
+                        if chunks:
+                            conn.executemany(
+                                "INSERT INTO code_fts (path, start_line, end_line, content) VALUES (?, ?, ?, ?)",
+                                [(rel, s, e, c) for s, e, c in chunks],
+                            )
                         conn.execute(
                             "INSERT OR REPLACE INTO file_meta (path, mtime_ns) VALUES (?, ?)",
                             (rel, mtime),
@@ -306,17 +364,31 @@ class IncrementalCodeIndex:
             conn.close()
         return updated
 
-    def search(self, query: str, limit: int = 5) -> list[str]:
-        """Search the persistent FTS5 index by BM25."""
+    def search_chunks(self, query: str, limit: int = 5) -> list[tuple[str, int, int, str]]:
+        """Search indexed chunks by BM25 and return (path, start_line, end_line, snippet)."""
         safe_q = " OR ".join(t for t in query.split() if t.replace("_", "").isalnum())
         if not safe_q:
             return []
         conn = sqlite3.connect(self.db_path)
         try:
             cur = conn.execute(
-                "SELECT path FROM code_fts WHERE code_fts MATCH ? ORDER BY bm25(code_fts) LIMIT ?",
+                "SELECT path, start_line, end_line, content FROM code_fts "
+                "WHERE code_fts MATCH ? ORDER BY bm25(code_fts) LIMIT ?",
                 (safe_q, limit),
             )
-            return [r[0] for r in cur.fetchall()]
+            return [(r[0], int(r[1]), int(r[2]), str(r[3])) for r in cur.fetchall()]
         finally:
             conn.close()
+
+    def search(self, query: str, limit: int = 5) -> list[str]:
+        """Search the persistent FTS5 index by BM25 and return unique ranked file paths."""
+        hits = self.search_chunks(query, limit=limit * 3)
+        unique: list[str] = []
+        seen: set[str] = set()
+        for path, _, _, _ in hits:
+            if path not in seen:
+                seen.add(path)
+                unique.append(path)
+            if len(unique) >= limit:
+                break
+        return unique
