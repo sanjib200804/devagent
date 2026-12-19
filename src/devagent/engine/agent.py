@@ -98,8 +98,11 @@ class AgentEngine:
             "points (e.g. README, main, config) rather than reading every file.\n"
             "When you need to read multiple files, run independent searches, or edit separate "
             "independent files, emit those tool calls in parallel in a single turn.\n"
-            "For complex multi-file or unfamiliar-codebase tasks, proactively use delegate_subagent "
-            "(explorer, planner, coder, tester, debugger, reviewer) to offload focused subtasks.\n"
+            "For large multi-component projects (e.g. full-stack backend + frontend + database + tests), "
+            "use orchestrate_tasks to split the work into a parallel DAG of specialist subagents with "
+            "disjoint owned_files and explicit depends_on edges. Each subagent runs in its own isolated "
+            "context window and returns only a compact summary. For single focused subtasks, use "
+            "delegate_subagent (explorer, planner, coder, tester, debugger, reviewer).\n"
             "Format your responses cleanly for a terminal without raw markdown heading hashes (##, ###).\n"
             "Always verify changes with real tools (tests, linters, git diff) before concluding."
         )

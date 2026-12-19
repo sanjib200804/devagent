@@ -23,7 +23,7 @@ from devagent.security.permissions import PermissionManager
 from devagent.skills.loader import discover_skills
 from devagent.tools import ToolContext, build_default_registry
 from devagent.tools.git_tools import run_git
-from devagent.tools.subagent_tool import DelegateSubagentTool
+from devagent.tools.subagent_tool import DelegateSubagentTool, OrchestrateTasksTool
 from devagent.ui.terminal import (
     console,
     on_status,
@@ -380,6 +380,7 @@ async def _run_async(
     provider = LiteLLMAdapter(mcfg)
     registry = build_default_registry()
     registry.register(DelegateSubagentTool(provider, registry))
+    registry.register(OrchestrateTasksTool(provider, registry))
     checkpoints = CheckpointManager()
     perms = PermissionManager(
         auto_approve_read=cfg.auto_approve_read,
