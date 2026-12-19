@@ -18,6 +18,38 @@ class BrowserInspectArgs(BaseModel):
     screenshot_path: str | None = Field(
         default=None, description="Optional workspace-relative path to save a PNG screenshot."
     )
+    accessibility_snapshot: bool = Field(
+        default=False,
+        description="Include a structured accessibility-tree snapshot when available.",
+    )
+
+
+class BrowserSessionManager:
+    """Optional reusable Playwright browser context for multi-step stateful flows."""
+
+    def __init__(self) -> None:
+        self._playwright = None
+        self._browser = None
+        self._page = None
+
+    async def get_page(self):
+        if self._page is not None:
+            return self._page
+        from playwright.async_api import async_playwright
+
+        self._playwright = await async_playwright().start()
+        self._browser = await self._playwright.chromium.launch(headless=True)
+        self._page = await self._browser.new_page()
+        return self._page
+
+    async def close(self) -> None:
+        if self._browser is not None:
+            await self._browser.close()
+            self._browser = None
+        if self._playwright is not None:
+            await self._playwright.stop()
+            self._playwright = None
+        self._page = None
 
 
 class BrowserInspectTool(BaseTool):
@@ -70,10 +102,19 @@ class BrowserInspectTool(BaseTool):
                     out_path = resolve_workspace_path(ctx.workspace, args.screenshot_path)
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     await page.screenshot(path=str(out_path))
+                a11y_block = ""
+                if args.accessibility_snapshot and hasattr(page, "accessibility"):
+                    try:
+                        import json
+
+                        snap = await page.accessibility.snapshot()
+                        a11y_block = f"\n\nAccessibility Snapshot:\n{json.dumps(snap, indent=2)[:2000]}"
+                    except Exception:
+                        a11y_block = ""
             finally:
                 await browser.close()
 
         err_block = "\n".join(console_errors[:10]) if console_errors else "None"
         return ToolOutput(
-            content=f"Title: {title}\nConsole Errors:\n{err_block}\n\nBody Preview:\n{text}"
+            content=f"Title: {title}\nConsole Errors:\n{err_block}\n\nBody Preview:\n{text}{a11y_block}"
         )

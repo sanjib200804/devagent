@@ -17,10 +17,11 @@
 
 ## 🧠 Architecture & Capabilities
 
-- **Engine & Orchestration**: Multi-turn `AgentEngine` (Plan/Execution modes, loop detection), `ToolScheduler` (concurrent read-only batching + sequential writes), and DAG `Orchestrator` with file-ownership conflict detection and shared `MessageBoard`.
-- **Context & Memory**: `ContextManager` with oversized-message truncation, LLM-backed `compact_messages_async()`, SQLite FTS5/BM25 `search_code_fts()`, SQLite `SessionStore`, `ProjectMemory`, and `CheckpointManager`.
-- **Tools & Browser**: Filesystem, Git, Terminal, Tree-sitter intelligence, `MCPClient` (stdio + HTTP/Bearer auth), and `browser_inspect` (optional Playwright navigation, click, fill, console errors, screenshots).
-- **Security**: `PermissionManager` allow/deny/ask rules, workspace path/symlink boundary checks, secret redaction, and OS sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, explicit degraded status on Windows).
+- **Engine & Orchestration**: Multi-turn `AgentEngine` (Plan/Execution modes, loop detection), `ToolScheduler` (concurrent read-only batching + sequential writes), event-driven DAG `Orchestrator` with normalized/glob file-ownership conflict detection, failure propagation (`skip_dependents`/`continue`/`abort`), retry error feedback, and scoped `MessageBoard` tools (`post_message`, `read_messages`).
+- **Context & Memory**: `ContextManager` with call-arg/hash-based `read_file` deduplication, tool-aware token estimation, LLM-backed `compact_messages_async()`, persistent incremental SQLite FTS5 `IncrementalCodeIndex`, WAL-mode SQLite `SessionStore` (incremental `append_messages()`), `ProjectMemory`, and `CheckpointManager`.
+- **Resilience & Observability**: `FallbackProvider` with per-provider circuit breaker failover, expanded Anthropic/Gemini prompt-cache breakpoints, `ExecutionTracer` (JSONL traces under `.devagent/traces/`), `CostTracker` component breakdown, and `benchmarks/eval_traces.py`.
+- **Tools & Browser**: Filesystem, atomic multi-hunk `apply_patch`, Git, Terminal, Tree-sitter + `lsp_diagnostics` (`pyright`/`ruff`/`tsc`/`gopls`), `MCPClient` (stdio + HTTP/SSE + OAuth2), and `browser_inspect` (optional Playwright navigation, click, fill, console errors, screenshots, accessibility snapshots, `BrowserSessionManager`).
+- **Security**: `PermissionManager` allow/deny/ask rules, workspace path/symlink boundary checks, secret redaction, and hardened OS sandboxing (`bwrap` with `/lib`/`/lib64`/`/etc/ssl`/`sys.prefix` on Linux, `sandbox-exec` on macOS, resource-limited Docker with configurable `DEVAGENT_DOCKER_IMAGE` on Windows).
 - **Audit & Benchmarks**: See [`audit_report/`](audit_report/EXECUTIVE_SUMMARY.md) for the competitive audit, gap analysis, and verification results.
 
 ---

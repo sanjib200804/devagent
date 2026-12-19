@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from typing import Any
@@ -94,7 +95,12 @@ class LiteLLMAdapter(BaseProvider):
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
         if self.config.provider in ("anthropic", "gemini") and messages:
-            kwargs["cache_control_injection_points"] = [{"location": "message", "role": "system"}]
+            points: list[dict[str, Any]] = [{"location": "message", "role": "system"}]
+            if tools and self._caps.supports_tool_calling:
+                points.append({"location": "tool", "index": -1})
+            if len(messages) >= 4:
+                points.append({"location": "message", "role": "user", "index": -2})
+            kwargs["cache_control_injection_points"] = points
         return kwargs
 
     @staticmethod
@@ -300,3 +306,101 @@ class MockProvider(BaseProvider):
 
     async def health_check(self) -> tuple[bool, str]:
         return True, "OK (mock)"
+
+
+class FallbackProvider(BaseProvider):
+    """Chains multiple providers with per-provider circuit breaker failover."""
+
+    def __init__(
+        self,
+        providers: list[BaseProvider],
+        failure_threshold: int = 2,
+        cooldown_seconds: float = 30.0,
+    ) -> None:
+        if not providers:
+            raise ValueError("FallbackProvider requires at least one provider.")
+        self.providers = list(providers)
+        self.failure_threshold = max(1, failure_threshold)
+        self.cooldown_seconds = max(0.0, cooldown_seconds)
+        self._failures: list[int] = [0] * len(self.providers)
+        self._open_until: list[float] = [0.0] * len(self.providers)
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        return self.providers[0].capabilities
+
+    def _is_available(self, idx: int, now: float) -> bool:
+        return now >= self._open_until[idx]
+
+    def _record_success(self, idx: int) -> None:
+        self._failures[idx] = 0
+        self._open_until[idx] = 0.0
+
+    def _record_failure(self, idx: int, now: float) -> None:
+        self._failures[idx] += 1
+        if self._failures[idx] >= self.failure_threshold:
+            self._open_until[idx] = now + self.cooldown_seconds
+
+    def is_circuit_open(self, idx: int) -> bool:
+        """Return True if the provider at index idx is currently in cooldown."""
+        return not self._is_available(idx, time.monotonic())
+
+    async def complete(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        now = time.monotonic()
+        last_err: Exception | None = None
+        attempted = 0
+        for idx, provider in enumerate(self.providers):
+            if not self._is_available(idx, now):
+                continue
+            attempted += 1
+            try:
+                resp = await provider.complete(messages, tools)
+                self._record_success(idx)
+                return resp
+            except Exception as exc:
+                last_err = exc
+                self._record_failure(idx, now)
+        if attempted == 0:
+            raise RuntimeError("All providers are currently in circuit-breaker cooldown.")
+        raise RuntimeError(f"All fallback providers failed. Last error: {last_err}")
+
+    async def stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[StreamChunk]:
+        now = time.monotonic()
+        last_err: Exception | None = None
+        attempted = 0
+        for idx, provider in enumerate(self.providers):
+            if not self._is_available(idx, now):
+                continue
+            attempted += 1
+            emitted = False
+            try:
+                async for chunk in provider.stream(messages, tools):
+                    emitted = True
+                    yield chunk
+                self._record_success(idx)
+                return
+            except Exception as exc:
+                last_err = exc
+                self._record_failure(idx, now)
+                if emitted:
+                    raise
+        if attempted == 0:
+            raise RuntimeError("All providers are currently in circuit-breaker cooldown.")
+        raise RuntimeError(f"All fallback providers failed. Last error: {last_err}")
+
+    async def health_check(self) -> tuple[bool, str]:
+        errors: list[str] = []
+        for idx, provider in enumerate(self.providers):
+            ok, msg = await provider.health_check()
+            if ok:
+                return True, f"provider[{idx}]: {msg}"
+            errors.append(f"provider[{idx}]: {msg}")
+        return False, "; ".join(errors)

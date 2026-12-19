@@ -35,6 +35,8 @@ from devagent.tools.intelligence import (
     InspectProjectStructureTool,
     InspectSymbolsTool,
 )
+from devagent.tools.lsp import LspDiagnosticsTool
+from devagent.tools.patch import ApplyPatchTool
 from devagent.tools.skill_tool import InstallSkillTool
 from devagent.tools.terminal import (
     ExecuteBuildTool,
@@ -91,6 +93,8 @@ def build_default_registry() -> ToolRegistry:
         InspectConfigurationTool,
         FindReferencesTool,
         InstallSkillTool,
+        ApplyPatchTool,
+        LspDiagnosticsTool,
         FetchUrlTool,
         WebSearchTool,
         BrowserInspectTool,
