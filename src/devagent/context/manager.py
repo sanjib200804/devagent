@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sqlite3
 from dataclasses import dataclass, field
@@ -71,37 +73,12 @@ def retrieve_relevant_files(workspace: Path, query: str, limit: int = 5) -> list
 
 
 def search_code_fts(workspace: Path, query: str, limit: int = 5) -> list[str]:
-    """Rank workspace files by BM25 using an in-memory SQLite FTS5 index."""
-    ws = workspace.resolve()
+    """Rank workspace files by BM25 using the persistent incremental SQLite FTS5 index."""
     try:
-        conn = sqlite3.connect(":memory:")
-        conn.execute("CREATE VIRTUAL TABLE files_fts USING fts5(path, content)")
-        rows: list[tuple[str, str]] = []
-        for dirpath, dirnames, filenames in os.walk(ws):
-            dirnames[:] = [
-                d for d in dirnames if d not in {".git", ".venv", "node_modules", "__pycache__"}
-            ]
-            for fname in filenames:
-                fp = Path(dirpath) / fname
-                if fp.suffix in {".py", ".ts", ".js", ".go", ".rs", ".md", ".yaml", ".json"}:
-                    try:
-                        text = fp.read_text(encoding="utf-8", errors="ignore")[:8000]
-                        rows.append((str(fp.relative_to(ws)), text))
-                    except OSError:
-                        continue
-        conn.executemany("INSERT INTO files_fts (path, content) VALUES (?, ?)", rows)
-        safe_q = " OR ".join(t for t in query.split() if t.replace("_", "").isalnum())
-        if not safe_q:
-            conn.close()
-            return []
-        cur = conn.execute(
-            "SELECT path FROM files_fts WHERE files_fts MATCH ? ORDER BY bm25(files_fts) LIMIT ?",
-            (safe_q, limit),
-        )
-        res = [r[0] for r in cur.fetchall()]
-        conn.close()
-        return res
-    except sqlite3.OperationalError:
+        index = IncrementalCodeIndex(workspace)
+        index.refresh()
+        return index.search(query, limit=limit)
+    except (sqlite3.OperationalError, OSError):
         return retrieve_relevant_files(workspace, query, limit=limit)
 
 
@@ -115,7 +92,20 @@ class ContextManager:
         self.inspected_files: dict[str, str] = {}
 
     def total_tokens(self, messages: list[Message]) -> int:
-        return sum(estimate_tokens(m.content or "") for m in messages)
+        total = 0
+        for m in messages:
+            total += 4  # per-message framing overhead
+            if m.content:
+                total += estimate_tokens(m.content)
+            if m.name:
+                total += estimate_tokens(m.name)
+            if m.tool_call_id:
+                total += estimate_tokens(m.tool_call_id)
+            if m.tool_calls:
+                for tc in m.tool_calls:
+                    total += estimate_tokens(tc.name)
+                    total += estimate_tokens(json.dumps(tc.arguments))
+        return total
 
     def record_inspected_file(self, path: str, content: str) -> None:
         self.inspected_files[path] = content
@@ -136,12 +126,27 @@ class ContextManager:
 
     def deduplicate_tool_outputs(self, messages: list[Message]) -> list[Message]:
         """Replace older duplicate read_file outputs with compact references."""
+        call_keys: dict[str, str] = {}
+        for msg in messages:
+            if msg.role == Role.ASSISTANT and msg.tool_calls:
+                for tc in msg.tool_calls:
+                    if tc.name == "read_file":
+                        sig = json.dumps(tc.arguments, sort_keys=True)
+                        call_keys[tc.id] = f"call:{sig}"
+
         seen_reads: set[str] = set()
         out: list[Message] = []
         for msg in reversed(messages):
             if msg.role == Role.TOOL and msg.name == "read_file" and msg.content:
                 header = msg.content.splitlines()[0]
-                if header in seen_reads:
+                if msg.tool_call_id and msg.tool_call_id in call_keys:
+                    dedup_key = call_keys[msg.tool_call_id]
+                else:
+                    digest = hashlib.sha256(
+                        msg.content.encode("utf-8", errors="ignore")
+                    ).hexdigest()
+                    dedup_key = f"hash:{digest}"
+                if dedup_key in seen_reads:
                     out.append(
                         msg.model_copy(
                             update={
@@ -150,7 +155,7 @@ class ContextManager:
                         )
                     )
                     continue
-                seen_reads.add(header)
+                seen_reads.add(dedup_key)
             out.append(msg)
         out.reverse()
         return out
@@ -260,9 +265,10 @@ class IncrementalCodeIndex:
             conn.close()
 
     def refresh(self) -> int:
-        """Incrementally update changed files; returns count of re-indexed files."""
+        """Incrementally update changed files and prune deleted files; returns count of updated files."""
         conn = sqlite3.connect(self.db_path)
         updated = 0
+        seen: set[str] = set()
         try:
             existing = dict(conn.execute("SELECT path, mtime_ns FROM file_meta").fetchall())
             with conn:
@@ -277,6 +283,7 @@ class IncrementalCodeIndex:
                         if fp.suffix not in {".py", ".ts", ".js", ".go", ".rs", ".md", ".yaml", ".json"}:
                             continue
                         rel = str(fp.relative_to(self.workspace))
+                        seen.add(rel)
                         try:
                             mtime = fp.stat().st_mtime_ns
                         except OSError:
@@ -291,6 +298,10 @@ class IncrementalCodeIndex:
                             (rel, mtime),
                         )
                         updated += 1
+                stale = set(existing.keys()) - seen
+                for rel in stale:
+                    conn.execute("DELETE FROM code_fts WHERE path = ?", (rel,))
+                    conn.execute("DELETE FROM file_meta WHERE path = ?", (rel,))
         finally:
             conn.close()
         return updated

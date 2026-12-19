@@ -112,10 +112,7 @@ class MCPClient:
             )
             resp.raise_for_status()
             ctype = resp.headers.get("content-type", "")
-            if "text/event-stream" in ctype:
-                data = self._parse_sse_json(resp.text)
-            else:
-                data = resp.json()
+            data = self._parse_sse_json(resp.text) if "text/event-stream" in ctype else resp.json()
             if "error" in data:
                 raise RuntimeError(f"MCP error: {data['error']}")
             return data.get("result", {})

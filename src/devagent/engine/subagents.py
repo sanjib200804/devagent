@@ -10,7 +10,7 @@ import yaml
 
 from devagent.engine.agent import AgentEngine, AgentResult
 from devagent.providers.litellm_adapter import BaseProvider
-from devagent.tools.base import ToolContext, ToolRegistry
+from devagent.tools.base import BaseTool, ToolContext, ToolRegistry
 
 SPECIALIST_ROLES: dict[str, tuple[str, bool]] = {
     "explorer": (
@@ -72,6 +72,7 @@ async def run_specialist(
     ctx: ToolContext,
     max_turns: int = 12,
     use_worktree: bool = False,
+    extra_tools: list[BaseTool] | None = None,
 ) -> AgentResult:
     """Run a scoped specialist subagent (built-in or .devagent/agents/*.md) and return its result."""
     roles = {**SPECIALIST_ROLES, **load_custom_agents(ctx.workspace)}
@@ -82,6 +83,9 @@ async def run_specialist(
     scoped_registry = ToolRegistry()
     for tool in registry.list_tools():
         if not read_only_only or tool.read_only:
+            scoped_registry.register(tool)
+    if extra_tools:
+        for tool in extra_tools:
             scoped_registry.register(tool)
 
     worktree_dir: Path | None = None

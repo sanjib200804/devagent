@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
+import random
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from devagent.engine.subagents import run_specialist
 from devagent.providers.litellm_adapter import BaseProvider
-from devagent.tools.base import ToolContext, ToolRegistry
+from devagent.tools.base import BaseTool, ToolContext, ToolOutput, ToolRegistry
 
 
 @dataclass
@@ -20,6 +26,7 @@ class SubtaskNode:
     depends_on: list[str] = field(default_factory=list)
     owned_files: list[str] = field(default_factory=list)
     max_retries: int = 1
+    on_failure: Literal["skip_dependents", "continue", "abort"] = "skip_dependents"
 
 
 @dataclass
@@ -31,6 +38,7 @@ class SubtaskResult:
     output: str
     success: bool
     attempts: int
+    skipped: bool = False
 
 
 class MessageBoard:
@@ -49,14 +57,83 @@ class MessageBoard:
             return [(s, c) for s, r, c in self._messages if r in (recipient, "*")]
 
 
+class _PostMessageInput(BaseModel):
+    recipient: str = Field(..., description="Target subtask ID or '*' to broadcast to all.")
+    content: str = Field(..., description="Concise message to share with sibling agents.")
+
+
+class _ReadMessagesInput(BaseModel):
+    pass
+
+
+class _PostMessageTool(BaseTool):
+    name = "post_message"
+    description = "Post a message to another subtask agent or broadcast ('*') on the shared board."
+    args_schema = _PostMessageInput
+    read_only = True
+
+    def __init__(self, board: MessageBoard, sender_id: str) -> None:
+        self._board = board
+        self._sender_id = sender_id
+
+    async def run(self, args: BaseModel, ctx: ToolContext) -> ToolOutput:
+        data: _PostMessageInput = args  # type: ignore[assignment]
+        await self._board.post(self._sender_id, data.recipient, data.content)
+        return ToolOutput(content=f"Posted message to '{data.recipient}'.")
+
+
+class _ReadMessagesTool(BaseTool):
+    name = "read_messages"
+    description = "Read messages addressed to this subtask or broadcast ('*') from the shared board."
+    args_schema = _ReadMessagesInput
+    read_only = True
+
+    def __init__(self, board: MessageBoard, recipient_id: str) -> None:
+        self._board = board
+        self._recipient_id = recipient_id
+
+    async def run(self, args: BaseModel, ctx: ToolContext) -> ToolOutput:
+        msgs = await self._board.read_for(self._recipient_id)
+        if not msgs:
+            return ToolOutput(content="No messages on board.")
+        lines = [f"[{sender}]: {content}" for sender, content in msgs]
+        return ToolOutput(content="\n".join(lines))
+
+
+def _normalize_pattern(raw: str) -> str:
+    return str(PurePosixPath(raw.replace("\\", "/").lstrip("./")))
+
+
+def _patterns_overlap(a: str, b: str) -> bool:
+    na = _normalize_pattern(a)
+    nb = _normalize_pattern(b)
+    if na == nb:
+        return True
+    if na.endswith("/") or nb.endswith("/"):
+        pa = na.rstrip("/") + "/"
+        pb = nb.rstrip("/") + "/"
+        if nb.startswith(pa) or na.startswith(pb):
+            return True
+    if nb.startswith(na.rstrip("/") + "/") or na.startswith(nb.rstrip("/") + "/"):
+        return True
+    return fnmatch.fnmatchcase(na, nb) or fnmatch.fnmatchcase(nb, na)
+
+
 class Orchestrator:
     """Supervisor that executes a DAG of specialist subagents safely."""
 
-    def __init__(self, provider: BaseProvider, registry: ToolRegistry, ctx: ToolContext) -> None:
+    def __init__(
+        self,
+        provider: BaseProvider,
+        registry: ToolRegistry,
+        ctx: ToolContext,
+        max_parallel_agents: int = 4,
+    ) -> None:
         self.provider = provider
         self.registry = registry
         self.ctx = ctx
         self.board = MessageBoard()
+        self.max_parallel_agents = max(1, max_parallel_agents)
 
     @staticmethod
     def validate_dag(nodes: list[SubtaskNode]) -> None:
@@ -96,42 +173,64 @@ class Orchestrator:
                     continue
                 if b.id in a.depends_on or a.id in b.depends_on:
                     continue
-                overlap = set(a.owned_files) & set(b.owned_files)
-                if overlap:
+                overlaps = sorted(
+                    {
+                        f"{_normalize_pattern(fa)} <-> {_normalize_pattern(fb)}"
+                        for fa in a.owned_files
+                        for fb in b.owned_files
+                        if _patterns_overlap(fa, fb)
+                    }
+                )
+                if overlaps:
                     raise ValueError(
-                        f"File ownership conflict between '{a.id}' and '{b.id}': {sorted(overlap)}"
+                        f"File ownership conflict between '{a.id}' and '{b.id}': {overlaps}"
                     )
 
     async def _run_node(
         self,
         node: SubtaskNode,
         completed: dict[str, SubtaskResult],
+        semaphore: asyncio.Semaphore,
     ) -> SubtaskResult:
         dep_context = "\n".join(
             f"[{dep_id} ({completed[dep_id].role})]: {completed[dep_id].output[:1000]}"
             for dep_id in node.depends_on
             if dep_id in completed
         )
-        full_task = f"{node.task}\n\nUpstream context:\n{dep_context}" if dep_context else node.task
+        base_task = f"{node.task}\n\nUpstream context:\n{dep_context}" if dep_context else node.task
+        board_tools: list[BaseTool] = [
+            _PostMessageTool(self.board, node.id),
+            _ReadMessagesTool(self.board, node.id),
+        ]
         last_err = ""
-        for attempt in range(1, node.max_retries + 2):
-            try:
-                res = await run_specialist(
-                    role_name=node.role,
-                    task=full_task,
-                    provider=self.provider,
-                    registry=self.registry,
-                    ctx=self.ctx,
+        async with semaphore:
+            for attempt in range(1, node.max_retries + 2):
+                attempt_task = (
+                    f"{base_task}\n\nPrevious attempt failed with error: {last_err}\nFix the issue and retry."
+                    if last_err
+                    else base_task
                 )
-                return SubtaskResult(
-                    id=node.id,
-                    role=node.role,
-                    output=res.final_text,
-                    success=not res.cancelled,
-                    attempts=attempt,
-                )
-            except Exception as exc:
-                last_err = str(exc)
+                try:
+                    res = await run_specialist(
+                        role_name=node.role,
+                        task=attempt_task,
+                        provider=self.provider,
+                        registry=self.registry,
+                        ctx=self.ctx,
+                        extra_tools=board_tools,
+                    )
+                    return SubtaskResult(
+                        id=node.id,
+                        role=node.role,
+                        output=res.final_text,
+                        success=not res.cancelled,
+                        attempts=attempt,
+                    )
+                except Exception as exc:
+                    last_err = str(exc)
+                    if attempt <= node.max_retries:
+                        delay = (0.25 * (2 ** (attempt - 1))) + random.uniform(0.0, 0.1)
+                        await asyncio.sleep(delay)
         return SubtaskResult(
             id=node.id,
             role=node.role,
@@ -145,17 +244,61 @@ class Orchestrator:
         self.check_file_conflicts(nodes)
 
         pending = {n.id: n for n in nodes}
+        running: dict[asyncio.Task[SubtaskResult], str] = {}
         completed: dict[str, SubtaskResult] = {}
+        semaphore = asyncio.Semaphore(self.max_parallel_agents)
+        aborted = False
 
-        while pending:
-            ready = [
-                n for n in pending.values() if all(dep in completed for dep in n.depends_on)
-            ]
-            if not ready:
-                raise RuntimeError("Deadlock: no ready subtasks remaining.")
-            results = await asyncio.gather(*(self._run_node(n, completed) for n in ready))
-            for r in results:
-                completed[r.id] = r
-                pending.pop(r.id, None)
+        while pending or running:
+            # Resolve any nodes blocked by failed upstream dependencies
+            for nid in list(pending.keys()):
+                node = pending[nid]
+                if not all(dep in completed for dep in node.depends_on):
+                    continue
+                failed_deps = [
+                    dep
+                    for dep in node.depends_on
+                    if not completed[dep].success
+                ]
+                if aborted or (failed_deps and node.on_failure == "skip_dependents"):
+                    reason = "DAG aborted" if aborted else f"Skipped due to failed deps: {failed_deps}"
+                    completed[nid] = SubtaskResult(
+                        id=nid,
+                        role=node.role,
+                        output=reason,
+                        success=False,
+                        attempts=0,
+                        skipped=True,
+                    )
+                    pending.pop(nid, None)
+                    continue
+                if failed_deps and node.on_failure == "abort":
+                    aborted = True
+                    completed[nid] = SubtaskResult(
+                        id=nid,
+                        role=node.role,
+                        output=f"Aborted due to failed deps: {failed_deps}",
+                        success=False,
+                        attempts=0,
+                        skipped=True,
+                    )
+                    pending.pop(nid, None)
+                    continue
+                task = asyncio.create_task(self._run_node(node, completed, semaphore))
+                running[task] = nid
+                pending.pop(nid, None)
+
+            if not running:
+                if pending:
+                    raise RuntimeError("Deadlock: no ready subtasks remaining.")
+                break
+
+            done, _ = await asyncio.wait(running.keys(), return_when=asyncio.FIRST_COMPLETED)
+            for finished in done:
+                nid = running.pop(finished)
+                res = finished.result()
+                completed[nid] = res
+                if not res.success and any(n.id == nid for n in nodes if n.on_failure == "abort"):
+                    aborted = True
 
         return completed

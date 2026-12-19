@@ -83,7 +83,7 @@ def build_default_registry() -> ToolRegistry:
         GitRestoreTool,
         DetectProjectTypeTool,
         BuildRepoMapTool,
-    DetectFrameworkTool,
+        DetectFrameworkTool,
         InspectDependenciesTool,
         InspectImportsTool,
         InspectSymbolsTool,

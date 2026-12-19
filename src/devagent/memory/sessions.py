@@ -33,8 +33,10 @@ class SessionStore:
 
     @contextlib.contextmanager
     def _connect(self):
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
             with conn:
                 yield conn
         finally:
@@ -42,6 +44,7 @@ class SessionStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -69,6 +72,12 @@ class SessionStore:
                 )
                 """
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_workspace_updated ON sessions(workspace, updated_at DESC)"
+            )
 
     def create_session(self, workspace: Path, model_alias: str, summary: str = "") -> str:
         sid = uuid.uuid4().hex[:12]
@@ -85,15 +94,49 @@ class SessionStore:
         now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-            for m in messages:
-                tc_json = (
-                    json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None
+            rows = [
+                (
+                    session_id,
+                    m.role.value,
+                    m.content,
+                    json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None,
+                    m.tool_call_id,
+                    m.name,
+                    now,
                 )
-                conn.execute(
+                for m in messages
+            ]
+            if rows:
+                conn.executemany(
                     "INSERT INTO messages (session_id, role, content, tool_calls_json, tool_call_id, name, created_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (session_id, m.role.value, m.content, tc_json, m.tool_call_id, m.name, now),
+                    rows,
                 )
+            conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+
+    def append_messages(self, session_id: str, messages: list[Message]) -> None:
+        """Append new messages incrementally without rewriting the entire session."""
+        if not messages:
+            return
+        now = datetime.now(UTC).isoformat()
+        rows = [
+            (
+                session_id,
+                m.role.value,
+                m.content,
+                json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None,
+                m.tool_call_id,
+                m.name,
+                now,
+            )
+            for m in messages
+        ]
+        with self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO messages (session_id, role, content, tool_calls_json, tool_call_id, name, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
             conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
 
     def load_messages(self, session_id: str) -> list[Message]:
