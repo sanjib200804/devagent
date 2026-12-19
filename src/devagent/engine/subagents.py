@@ -39,6 +39,78 @@ SPECIALIST_ROLES: dict[str, tuple[str, bool]] = {
     ),
 }
 
+ROLE_TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
+    "explorer": frozenset(
+        {
+            "read_file",
+            "list_directory",
+            "search_files",
+            "search_content",
+            "build_repo_map",
+            "inspect_project_structure",
+            "inspect_symbols",
+            "inspect_imports",
+            "find_references",
+            "detect_project_type",
+            "detect_framework",
+            "post_message",
+            "read_messages",
+        }
+    ),
+    "planner": frozenset(
+        {
+            "read_file",
+            "list_directory",
+            "search_files",
+            "search_content",
+            "build_repo_map",
+            "inspect_project_structure",
+            "inspect_dependencies",
+            "inspect_configuration",
+            "detect_project_type",
+            "detect_framework",
+            "post_message",
+            "read_messages",
+        }
+    ),
+    "reviewer": frozenset(
+        {
+            "read_file",
+            "list_directory",
+            "search_files",
+            "search_content",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_show",
+            "lsp_diagnostics",
+            "find_references",
+            "post_message",
+            "read_messages",
+        }
+    ),
+    "tester": frozenset(
+        {
+            "read_file",
+            "write_file",
+            "create_file",
+            "edit_file",
+            "edit_file_lines",
+            "apply_patch",
+            "list_directory",
+            "search_files",
+            "search_content",
+            "execute_tests",
+            "execute_command",
+            "execute_linter",
+            "execute_typecheck",
+            "lsp_diagnostics",
+            "post_message",
+            "read_messages",
+        }
+    ),
+}
+
 
 def load_custom_agents(workspace: Path) -> dict[str, tuple[str, bool]]:
     """Load custom agent definitions from .devagent/agents/*.md."""
@@ -81,9 +153,13 @@ async def run_specialist(
     prompt_prefix, read_only_only = roles[role_name]
 
     scoped_registry = ToolRegistry()
+    allowlist = ROLE_TOOL_ALLOWLISTS.get(role_name)
     for tool in registry.list_tools():
-        if not read_only_only or tool.read_only:
-            scoped_registry.register(tool)
+        if read_only_only and not tool.read_only:
+            continue
+        if allowlist is not None and tool.name not in allowlist:
+            continue
+        scoped_registry.register(tool)
     if extra_tools:
         for tool in extra_tools:
             scoped_registry.register(tool)

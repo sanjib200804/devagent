@@ -16,7 +16,7 @@ from devagent.memory.checkpoints import CheckpointManager
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.providers.types import Message, Role, TokenUsage, ToolCall
 from devagent.security.boundaries import resolve_workspace_path
-from devagent.tools.base import ToolContext, ToolRegistry
+from devagent.tools.base import ToolContext, ToolRegistry, select_tools_for_prompt
 
 
 class AgentMode(StrEnum):
@@ -59,6 +59,7 @@ class AgentEngine:
         verify_on_edit: bool = False,
         max_budget_usd: float | None = None,
         auto_memory: bool = False,
+        dynamic_tools: bool = True,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -70,6 +71,7 @@ class AgentEngine:
         self.verify_on_edit = verify_on_edit
         self.max_budget_usd = max_budget_usd
         self.auto_memory = auto_memory
+        self.dynamic_tools = dynamic_tools
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
             max_context_tokens=provider.capabilities.context_window,
@@ -122,7 +124,13 @@ class AgentEngine:
 
         self.history.append(Message(role=Role.USER, content=user_prompt))
 
-        tools_schema = self.registry.to_openai_tools()
+        tools_schema = (
+            self.registry.to_openai_tools(
+                allowed_names=select_tools_for_prompt(user_prompt, self.registry)
+            )
+            if self.dynamic_tools
+            else self.registry.to_openai_tools()
+        )
         recent_signatures: list[str] = []
         edited_any = False
         verified_after_edit = False

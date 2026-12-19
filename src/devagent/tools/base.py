@@ -73,8 +73,10 @@ class ToolRegistry:
     def list_tools(self) -> list[BaseTool]:
         return list(self._tools.values())
 
-    def to_openai_tools(self) -> list[dict[str, Any]]:
-        return [t.to_openai_schema() for t in self._tools.values()]
+    def to_openai_tools(self, allowed_names: set[str] | None = None) -> list[dict[str, Any]]:
+        if allowed_names is None:
+            return [t.to_openai_schema() for t in self._tools.values()]
+        return [t.to_openai_schema() for name, t in self._tools.items() if name in allowed_names]
 
     async def execute(self, name: str, raw_args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         tool = self._tools.get(name)
@@ -111,3 +113,68 @@ class ToolRegistry:
                 content=redact_secrets(f"Tool {name} failed: {exc}"),
                 is_error=True,
             )
+
+
+CORE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "read_file",
+        "write_file",
+        "create_file",
+        "edit_file",
+        "edit_file_lines",
+        "apply_patch",
+        "list_directory",
+        "search_files",
+        "search_content",
+        "execute_command",
+        "execute_tests",
+        "delegate_subagent",
+        "orchestrate_tasks",
+        "post_message",
+        "read_messages",
+    }
+)
+
+_TOOL_GROUPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "git": (
+        frozenset({"git", "commit", "branch", "diff", "merge", "stash", "push", "pull", "restore", "log"}),
+        frozenset({"git_status", "git_diff", "git_log", "git_branch", "git_show", "git_commit", "git_restore"}),
+    ),
+    "browser": (
+        frozenset({"browser", "playwright", "screenshot", "click", "localhost", "webpage", "dom"}),
+        frozenset({"browser_inspect"}),
+    ),
+    "web": (
+        frozenset({"url", "web", "online", "fetch", "http", "https", "docs", "browse"}),
+        frozenset({"fetch_url", "web_search"}),
+    ),
+    "intelligence": (
+        frozenset({"lint", "type", "lsp", "pyright", "ruff", "symbol", "reference", "map", "architecture", "structure", "dependency", "dependencies", "import", "overview", "audit", "framework"}),
+        frozenset({"lsp_diagnostics", "build_repo_map", "detect_project_type", "detect_framework", "inspect_dependencies", "inspect_imports", "inspect_symbols", "inspect_project_structure", "inspect_configuration", "find_references"}),
+    ),
+    "process": (
+        frozenset({"server", "background", "process", "build", "lint", "typecheck", "python", "daemon", "port"}),
+        frozenset({"start_background_process", "inspect_process", "terminate_process", "execute_build", "execute_linter", "execute_typecheck", "execute_python"}),
+    ),
+    "fileops": (
+        frozenset({"delete", "remove", "rename", "move", "metadata", "skill", "install"}),
+        frozenset({"delete_file", "move_file", "get_file_metadata", "install_skill"}),
+    ),
+}
+
+_ALL_GROUPED_TOOLS: frozenset[str] = frozenset().union(*(tools for _, tools in _TOOL_GROUPS.values()))
+
+
+def select_tools_for_prompt(prompt: str, registry: ToolRegistry) -> set[str]:
+    """Select a token-efficient tool subset matching the prompt plus core & custom/MCP tools."""
+    words = {w.strip(".,:;!?()[]{}'\"`/\\").lower() for w in prompt.split()}
+    selected: set[str] = set(CORE_TOOL_NAMES)
+    for keywords, tools in _TOOL_GROUPS.values():
+        if words & keywords:
+            selected.update(tools)
+
+    # Always keep custom/MCP/board tools not belonging to built-in grouped sets
+    for tool in registry.list_tools():
+        if tool.name not in _ALL_GROUPED_TOOLS:
+            selected.add(tool.name)
+    return {name for name in selected if registry.get(name) is not None}
