@@ -96,6 +96,35 @@ models:
     return cfg_path
 
 
+def _save_model_config(
+    alias: str,
+    mcfg: ModelConfig,
+    set_default: bool = True,
+    cfg_path: Path | None = None,
+) -> Path:
+    """Persist a model entry into user config (~/.devagent/config.yaml) without losing other entries."""
+    target = cfg_path or (Path.home() / ".devagent" / "config.yaml")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = yaml.safe_load(target.read_text(encoding="utf-8")) if target.is_file() else {}
+    raw = raw if isinstance(raw, dict) else {}
+    raw.setdefault("models", {})[alias] = mcfg.model_dump(exclude_none=True)
+    if set_default or not raw.get("default_model"):
+        raw["default_model"] = alias
+    target.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    return target
+
+
+def _switch_active_model(engine: AgentEngine, alias: str, mcfg: ModelConfig) -> None:
+    """Swap active engine, context window, and subagent tool providers."""
+    new_provider = LiteLLMAdapter(mcfg)
+    engine.provider = new_provider
+    engine.context_mgr.max_context_tokens = new_provider.capabilities.context_window
+    for tool_name in ("delegate_subagent", "orchestrate_tasks"):
+        tool_obj = engine.registry.get(tool_name)
+        if tool_obj is not None and hasattr(tool_obj, "set_provider"):
+            tool_obj.set_provider(new_provider)
+
+
 async def _handle_slash_command(
     cmd_line: str,
     engine: AgentEngine,
@@ -121,17 +150,44 @@ async def _handle_slash_command(
         for name, m in cfg.models.items():
             console.print(f"  - [cyan]{name}[/cyan]: {m.provider}/{m.model}")
     elif cmd == "/model":
+        tokens = cmd_line.strip().split()
         if not arg:
-            console.print("Usage: /model <alias>")
+            console.print(
+                "Usage: /model <alias>  OR  /model add <alias> <provider> <model> [api_key|-] [base_url]"
+            )
+        elif len(tokens) >= 2 and tokens[1].lower() in ("add", "set"):
+            if len(tokens) < 5:
+                console.print(
+                    "[red]Usage: /model add <alias> <provider> <model> [api_key|-] [base_url][/red]"
+                )
+            else:
+                alias_name = tokens[2]
+                prov_name = tokens[3].lower()
+                model_id = tokens[4]
+                raw_key = tokens[5] if len(tokens) > 5 else ""
+                api_key_val = None if not raw_key or raw_key == "-" else raw_key
+                base_url_val = tokens[6] if len(tokens) > 6 else None
+                mcfg = ModelConfig(
+                    provider=prov_name,
+                    model=model_id,
+                    api_key=api_key_val,
+                    base_url=base_url_val,
+                )
+                cfg.models[alias_name] = mcfg
+                cfg.default_model = alias_name
+                saved_to = _save_model_config(alias_name, mcfg, set_default=True)
+                _switch_active_model(engine, alias_name, mcfg)
+                if prov_name not in SUPPORTED_PROVIDERS:
+                    console.print(
+                        f"[yellow]Note: '{prov_name}' is not in built-in providers; forwarding to LiteLLM.[/yellow]"
+                    )
+                console.print(
+                    f"[green]Saved & switched to {alias_name} ({mcfg.provider}/{mcfg.model}) "
+                    f"in {saved_to}[/green]"
+                )
         else:
             _, mcfg = cfg.get_model(arg)
-            new_provider = LiteLLMAdapter(mcfg)
-            engine.provider = new_provider
-            engine.context_mgr.max_context_tokens = new_provider.capabilities.context_window
-            for tool_name in ("delegate_subagent", "orchestrate_tasks"):
-                tool_obj = engine.registry.get(tool_name)
-                if tool_obj is not None and hasattr(tool_obj, "set_provider"):
-                    tool_obj.set_provider(new_provider)
+            _switch_active_model(engine, arg, mcfg)
             console.print(f"[green]Switched model to {arg} ({mcfg.provider}/{mcfg.model})[/green]")
     elif cmd == "/provider":
         console.print(f"Current provider: {engine.provider.capabilities}")
@@ -351,20 +407,15 @@ def _interactive_setup_wizard() -> devagentConfig:
     else:
         provider = choice
 
+    alias_name = console.input(f"Alias [{provider}]: ").strip() or provider
     default_model = _DEFAULT_MODELS.get(provider, "gpt-4o")
     model_id = console.input(f"Model ID [{default_model}]: ").strip() or default_model
     api_key = console.input("API Key (leave blank for local/env): ").strip() or None
     base_url = console.input("Base URL (optional, press Enter to skip): ").strip() or None
 
     mcfg = ModelConfig(provider=provider, model=model_id, api_key=api_key, base_url=base_url)
-    cfg = devagentConfig(default_model=provider, models={provider: mcfg})
-
-    user_cfg_path = Path.home() / ".devagent" / "config.yaml"
-    user_cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    user_cfg_path.write_text(
-        yaml.safe_dump(cfg.model_dump(exclude_none=True), sort_keys=False),
-        encoding="utf-8",
-    )
+    user_cfg_path = _save_model_config(alias_name, mcfg, set_default=True)
+    cfg = load_config()
     console.print(f"[green]Saved configuration to {user_cfg_path}[/green]\n")
     return cfg
 
@@ -399,9 +450,10 @@ async def _run_async(
     output_format: str = "text",
     sandbox_mode: str = "workspace-write",
     max_turns: int | None = None,
+    setup: bool = False,
 ) -> int:
     cfg = load_config(workspace)
-    if not cfg.models and prompt is None:
+    if setup or (not cfg.models and prompt is None):
         cfg = _interactive_setup_wizard()
     alias, mcfg = cfg.get_model(model)
     primary_provider = LiteLLMAdapter(mcfg)
@@ -683,6 +735,9 @@ def main(
         "--max-turns",
         help="Override max agent turns (0 = unlimited; relies on loop detection and budget).",
     ),
+    setup: bool = typer.Option(
+        False, "--setup", help="Run interactive wizard to add/update a provider, model, API key, and base URL."
+    ),
     workspace: Path | None = typer.Option(None, "--workspace", "-w", help="Workspace directory."),
 ) -> None:
     """devagent CLI — Autonomous Coding Agent."""
@@ -695,7 +750,7 @@ def main(
         ws = wt_dir
     code = asyncio.run(
         _run_async(
-            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox, max_turns
+            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox, max_turns, setup
         )
     )
     raise typer.Exit(code=code)

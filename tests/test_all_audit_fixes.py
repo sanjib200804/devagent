@@ -253,3 +253,37 @@ def test_append_user_message_false_avoids_duplicate() -> None:
     asyncio.run(engine.run("hello", append_user_message=False))
     user_msgs = [m for m in engine.history if m.role == Role.USER]
     assert len(user_msgs) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_add_slash_command_saves_and_switches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = devagentConfig(
+        default_model="mock",
+        models={"mock": ModelConfig(provider="openai", model="gpt-4o", api_key="old")},
+    )
+    registry = ToolRegistry()
+    ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
+    engine = AgentEngine(provider=MockProvider(), registry=registry, ctx=ctx)
+    store = SessionStore(db_path=tmp_path / "sessions.db")
+    sid = store.create_session(tmp_path, "mock")
+
+    await _handle_slash_command(
+        "/model add local openai_compatible qwen2.5-coder - http://localhost:8000/v1",
+        engine,
+        cfg,
+        store,
+        sid,
+        tmp_path,
+    )
+    assert "local" in cfg.models
+    assert cfg.default_model == "local"
+    assert cfg.models["local"].provider == "openai_compatible"
+    assert cfg.models["local"].model == "qwen2.5-coder"
+    assert cfg.models["local"].api_key is None
+    assert cfg.models["local"].base_url == "http://localhost:8000/v1"
+    assert (tmp_path / ".devagent" / "config.yaml").is_file()
+
