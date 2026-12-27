@@ -29,7 +29,7 @@ class ReadFileArgs(BaseModel):
 
 class ReadFileTool(BaseTool):
     name = "read_file"
-    description = "Read file contents, optionally by 1-indexed line range, with SHA-256 hash."
+    description = "Read file contents, optionally by 1-indexed line range, with SHA-256 hash. Always prefer this over shell cat/type/Get-Content."
     args_schema = ReadFileArgs
     permission = PermissionCategory.READ
     read_only = True
@@ -61,7 +61,7 @@ class WriteFileArgs(BaseModel):
 
 class WriteFileTool(BaseTool):
     name = "write_file"
-    description = "Create or replace a file atomically."
+    description = "Create or replace a file atomically (creates parent dirs). Always prefer this over shell echo/redirection."
     args_schema = WriteFileArgs
     permission = PermissionCategory.WRITE
     read_only = False
@@ -181,7 +181,7 @@ class ListDirArgs(BaseModel):
 
 class ListDirectoryTool(BaseTool):
     name = "list_directory"
-    description = "List files and directories at a workspace path."
+    description = "List files and directories at a workspace path. Always prefer this over shell ls/dir/Get-ChildItem."
     args_schema = ListDirArgs
     permission = PermissionCategory.READ
     read_only = True
@@ -202,7 +202,7 @@ class SearchFilesArgs(BaseModel):
 
 class SearchFilesTool(BaseTool):
     name = "search_files"
-    description = "Search for files matching a glob pattern."
+    description = "Search for files matching a glob pattern (ignores .git, .venv, node_modules). Always prefer this over shell find."
     args_schema = SearchFilesArgs
     permission = PermissionCategory.READ
     read_only = True
@@ -227,7 +227,7 @@ class SearchContentArgs(BaseModel):
 
 class SearchContentTool(BaseTool):
     name = "search_content"
-    description = "Search file contents for a regex pattern."
+    description = "Search file contents for a regex pattern (ignores .git, .venv, node_modules). Always prefer this over shell grep/Select-String."
     args_schema = SearchContentArgs
     permission = PermissionCategory.READ
     read_only = True

@@ -53,3 +53,7 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501", "B008"]
+
+[[tool.mypy.overrides]]
+module = ["yaml", "playwright.*"]
+ignore_missing_imports = true

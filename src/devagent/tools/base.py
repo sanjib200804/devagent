@@ -96,12 +96,12 @@ class ToolRegistry:
             or ""
         )
         summary = str(target_val) if target_val else f"{name}({raw_args})"
-        allowed = await ctx.permissions.check(tool.permission, name, summary)
+        allowed, reason = await ctx.permissions.check_with_reason(tool.permission, name, summary)
         if not allowed:
-            return ToolOutput(
-                content=f"Permission denied for {name} ({tool.permission.value}).",
-                is_error=True,
-            )
+            msg = f"Permission denied for {name} ({tool.permission.value})."
+            if reason:
+                msg += f" User/policy feedback: {reason}"
+            return ToolOutput(content=msg, is_error=True)
 
         try:
             result = await asyncio.wait_for(
@@ -135,6 +135,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "search_content",
         "execute_command",
         "execute_tests",
+        "todo_write",
         "delegate_subagent",
         "orchestrate_tasks",
         "post_message",

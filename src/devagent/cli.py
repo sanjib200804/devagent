@@ -490,6 +490,7 @@ async def _run_async(
         deny_rules=cfg.deny_rules,
         ask_rules=cfg.ask_rules,
         sandbox_mode=sandbox_mode,
+        auto_approve_safe_commands=cfg.auto_approve_safe_commands,
     )
     ctx = ToolContext(workspace=workspace, permissions=perms)
     hooks = HookRunner(workspace, trust_workspace=cfg.trust_workspace)

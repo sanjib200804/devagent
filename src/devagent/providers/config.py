@@ -84,6 +84,7 @@ class devagentConfig(BaseModel):
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
     max_turns: int = Field(default=0, ge=0)
     auto_approve_read: bool = True
+    auto_approve_safe_commands: bool = True
     verify_on_edit: bool = False
     max_budget_usd: float | None = Field(default=None, gt=0.0)
     auto_memory: bool = False

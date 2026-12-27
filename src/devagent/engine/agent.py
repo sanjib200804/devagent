@@ -108,29 +108,52 @@ class AgentEngine:
         self._cancel_event.set()
 
     def _build_system_prompt(self) -> str:
+        from devagent.tools.terminal import _shell_label
+
         instructions = discover_project_instructions(self.ctx.workspace)
         mode_note = (
             "PLAN MODE: Read-only. Analyze the codebase and return a concise, concrete "
             "implementation plan. Do NOT modify files or run mutating commands."
             if self.mode == AgentMode.PLAN
-            else "EXECUTION MODE: Inspect, implement, run tests/linters/builds, diagnose errors, "
-            "and verify changes before concluding."
+            else "EXECUTION MODE: Inspect once, plan briefly, implement directly, run tests/linters/builds, "
+            "diagnose errors from actual output, and verify changes before concluding."
         )
-        shell_note = (
-            "Host shell is Windows PowerShell 5.1 — use PowerShell syntax (no &&, ||, ls -la, head, grep, find /)."
-            if sys.platform == "win32"
-            else "Host shell is POSIX sh."
-        )
+        shell_desc = _shell_label()
+        if sys.platform == "win32":
+            shell_note = (
+                f"Host shell is {shell_desc} (executed directly — do NOT wrap in 'powershell -Command'). "
+                "Use PowerShell syntax: ';' to chain commands (NOT '&&' or '||' on 5.1); "
+                "do NOT run POSIX commands like which, ls -la, head, tail, cat, grep, or find /."
+            )
+        else:
+            shell_note = f"Host shell is {shell_desc}."
+
+        snapshot_entries: list[str] = []
+        try:
+            for e in sorted(
+                self.ctx.workspace.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())
+            )[:40]:
+                snapshot_entries.append(f"{e.name}/" if e.is_dir() else e.name)
+        except OSError:
+            pass
+        ws_snapshot = ", ".join(snapshot_entries) if snapshot_entries else "(empty directory)"
+
         base = (
-            f"You are devagent CLI, an autonomous coding agent in {self.ctx.workspace}.\n"
+            f"You are devagent CLI, an autonomous coding agent operating in: {self.ctx.workspace}\n"
             f"Always identify yourself as devagent CLI. {mode_note}\n"
-            f"Environment: {shell_note} Always use RELATIVE paths (e.g. '.', 'src/App.jsx').\n"
-            "Rules:\n"
-            "- Empty workspace + new app request: immediately scaffold and write files; do NOT run pwd, ls /, find /, echo, or probe .devagent/.\n"
-            "- Parallelism: batch ALL independent read_file/search calls in one turn, and batch ALL independent file creates/edits in one turn (or use apply_patch for multi-hunk edits).\n"
-            "- Efficiency: use list_directory, search_content, and targeted line reads instead of dumping large files. Never repeat a failing command unchanged.\n"
-            "- Multi-component projects: use orchestrate_tasks for a parallel DAG of specialist subagents with disjoint owned_files and depends_on. For single focused subtasks, use delegate_subagent.\n"
-            "- Verification: run relevant tests, linters, or builds after edits before finishing. Format terminal output cleanly without raw ##/### headings."
+            f"Environment: {shell_note}\n"
+            f"Workspace top-level entries: {ws_snapshot}\n"
+            "Always use RELATIVE paths inside the workspace (e.g. '.', 'src/App.jsx'). Never invent or cd to unrelated external paths.\n"
+            "Core Rules:\n"
+            "- Tool hierarchy: ALWAYS use list_directory, read_file, search_files, search_content, write_file, edit_file, and apply_patch instead of shell equivalents (ls, dir, Get-ChildItem, cat, grep, find, echo >).\n"
+            "- No redundant discovery: the top-level workspace snapshot is already above; do NOT re-list '.' or probe '.devagent/' unless the user asks.\n"
+            "- Single toolchain probe: if you need versions, check them in ONE command (e.g. 'node -v; npm -v'), never one command per turn.\n"
+            "- Empty workspace + new app request: skip interactive scaffolders that may stall; directly write package.json, index.html, config, and src/ files in parallel batched write_file calls, then run 'npm install' and 'npm run build'.\n"
+            "- Parallelism: batch ALL independent read/search calls in one turn, and batch ALL independent write_file/edit_file calls in one turn.\n"
+            "- Multi-step tasks: call todo_write to show a concise checklist and update it as you progress.\n"
+            "- Failed commands: read the exact error output before retrying; NEVER repeat a failing command unchanged or cycle shell syntax.\n"
+            "- Multi-component projects: use orchestrate_tasks for a parallel DAG of specialist subagents with disjoint owned_files. For single focused subtasks, use delegate_subagent.\n"
+            "- Verification: run relevant tests, linters, or builds after edits before finishing. Keep terminal output clean and concise without raw ##/### headings."
         )
         return f"{base}\n\n{instructions}" if instructions else base
 
@@ -166,6 +189,7 @@ class AgentEngine:
             tools_schema = self.registry.to_openai_tools()
         tool_schema_tokens = estimate_tokens(json.dumps(tools_schema)) if tools_schema else 0
         recent_signatures: list[str] = []
+        consecutive_cmd_failures = 0
         edited_any = False
         verified_after_edit = False
         total_tool_calls = 0
@@ -435,11 +459,22 @@ class AgentEngine:
                         is_error=res.is_error,
                         duration_ms=tools_duration_ms / max(1, len(allowed_calls)),
                     )
+                if tc.name == "execute_command":
+                    if res.is_error:
+                        consecutive_cmd_failures += 1
+                    else:
+                        consecutive_cmd_failures = 0
                 if tc.name == "read_file" and not res.is_error:
                     read_target = tc.arguments.get("path")
                     if isinstance(read_target, str):
                         self.context_mgr.record_inspected_file(read_target, res.content)
                 truncated = self.context_mgr.truncate_tool_output(res.tool_call_id, res.content)
+                if consecutive_cmd_failures >= 3 and tc.name == "execute_command" and res.is_error:
+                    truncated += (
+                        "\n[Hint: 3 consecutive shell commands failed. Stop retrying shell variants; "
+                        "use built-in tools (list_directory, read_file, write_file) or explain the blocker to the user.]"
+                    )
+                    consecutive_cmd_failures = 0
                 if self.callbacks.on_tool_end:
                     self.callbacks.on_tool_end(tc, truncated, res.is_error)
                 self.history.append(

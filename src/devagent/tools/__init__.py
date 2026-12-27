@@ -49,6 +49,7 @@ from devagent.tools.terminal import (
     StartBackgroundProcessTool,
     TerminateProcessTool,
 )
+from devagent.tools.todo import TodoWriteTool
 from devagent.tools.web import FetchUrlTool, WebSearchTool
 
 
@@ -98,6 +99,7 @@ def build_default_registry() -> ToolRegistry:
         FetchUrlTool,
         WebSearchTool,
         BrowserInspectTool,
+        TodoWriteTool,
     ):
         reg.register(tool_cls())
     return reg

@@ -20,8 +20,8 @@
 - **Engine & Orchestration**: Multi-turn `AgentEngine` (Plan/Execution modes, loop detection), `ToolScheduler` (concurrent read-only batching + sequential writes), event-driven DAG `Orchestrator` with normalized/glob file-ownership conflict detection, failure propagation (`skip_dependents`/`continue`/`abort`), retry error feedback, and scoped `MessageBoard` tools (`post_message`, `read_messages`).
 - **Context & Memory**: `ContextManager` with call-arg/hash-based `read_file` deduplication, tool-aware token estimation, LLM-backed `compact_messages_async()`, persistent incremental SQLite FTS5 `IncrementalCodeIndex`, WAL-mode SQLite `SessionStore` (incremental `append_messages()`), `ProjectMemory`, and `CheckpointManager`.
 - **Resilience & Observability**: `FallbackProvider` with per-provider circuit breaker failover, expanded Anthropic/Gemini prompt-cache breakpoints, `ExecutionTracer` (JSONL traces under `.devagent/traces/`), `CostTracker` component breakdown, and `benchmarks/eval_traces.py`.
-- **Tools & Browser**: Filesystem, atomic multi-hunk `apply_patch`, Git, Terminal, Tree-sitter + `lsp_diagnostics` (`pyright`/`ruff`/`tsc`/`gopls`), `MCPClient` (stdio + HTTP/SSE + OAuth2), and `browser_inspect` (optional Playwright navigation, click, fill, console errors, screenshots, accessibility snapshots, `BrowserSessionManager`).
-- **Security**: `PermissionManager` allow/deny/ask rules, workspace path/symlink boundary checks, secret redaction, and hardened OS sandboxing (`bwrap` with `--die-with-parent`/`--unshare-pid`/`--proc`/`--dev` on Linux, workspace-scoped `sandbox-exec` on macOS, daemon-checked resource-limited Docker with configurable `DEVAGENT_DOCKER_IMAGE` on Windows).
+- **Tools & Browser**: Filesystem, atomic multi-hunk `apply_patch`, Git, PowerShell/sh Terminal (non-interactive defaults), `todo_write` checklist tracking, Tree-sitter + `lsp_diagnostics` (`pyright`/`ruff`/`tsc`/`gopls`), `MCPClient` (stdio + HTTP/SSE + OAuth2), and `browser_inspect` (optional Playwright navigation, click, fill, console errors, screenshots, accessibility snapshots, `BrowserSessionManager`).
+- **Security**: `PermissionManager` allow/deny/ask rules, safe read-only command defaults (`auto_approve_safe_commands`), prefix allow rules (`execute_command(npm install*)`), denial feedback forwarded to the agent, workspace path/symlink boundary checks, secret redaction, and OS sandboxing (`bwrap` with `--die-with-parent`/`--unshare-pid`/`--proc`/`--dev` on Linux, workspace-scoped `sandbox-exec` on macOS).
 
 ---
 
@@ -124,7 +124,7 @@ devagent --resume <SESSION_ID>
 
 - **`@path/to/file`** — Attach file contents directly into your prompt
 - **`!command`** — Run a shell command directly without invoking the LLM
-- **`Tab`** *(on permission prompt)* — Add a custom comment/instruction when denying a tool call
+- **`Tab`** *(on permission prompt)* — Add a custom comment/instruction sent back to the agent when denying a tool call
 
 <details>
 <summary><b>Click to view all Slash Commands</b></summary>

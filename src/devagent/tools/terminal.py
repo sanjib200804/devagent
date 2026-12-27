@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,39 @@ from devagent.security.boundaries import validate_command
 from devagent.security.os_sandbox import is_sandbox_supported, wrap_sandboxed_command
 from devagent.security.permissions import PermissionCategory
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
+
+
+def _shell_argv(command: str) -> list[str]:
+    """Return platform-appropriate shell argv matching the agent system prompt."""
+    if sys.platform == "win32":
+        shell_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+        return [
+            shell_exe,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ]
+    return ["sh", "-c", command]
+
+
+def _noninteractive_env() -> dict[str, str]:
+    """Build process environment with non-interactive defaults for CLI tools."""
+    env = os.environ.copy()
+    env.setdefault("CI", "1")
+    env.setdefault("npm_config_yes", "true")
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    return env
+
+
+def _shell_label() -> str:
+    """Human-readable label for the active host shell."""
+    if sys.platform == "win32":
+        pwsh = shutil.which("pwsh")
+        return f"PowerShell 7 ({pwsh})" if pwsh else "Windows PowerShell 5.1"
+    return "POSIX sh"
 
 
 async def _run_shell(
@@ -28,19 +62,16 @@ async def _run_shell(
 
     if sandbox_mode != "danger-full-access" and is_sandbox_supported():
         argv = wrap_sandboxed_command(command, cwd, sandbox_mode=sandbox_mode)
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(cwd),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
     else:
-        proc = await asyncio.create_subprocess_shell(
-            command,
-            cwd=str(cwd),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
+        argv = _shell_argv(command)
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        cwd=str(cwd),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        env=_noninteractive_env(),
+    )
     try:
         stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
@@ -66,7 +97,13 @@ class CommandArgs(BaseModel):
 
 class ExecuteCommandTool(BaseTool):
     name = "execute_command"
-    description = "Execute a shell command in the workspace."
+    description = (
+        "Execute a non-interactive shell command in the workspace (stdin is closed; CI=1, npm_config_yes=true). "
+        "Do NOT use this for listing files, reading files, searching text, or writing files — "
+        "use list_directory, read_file, search_files, search_content, write_file, edit_file, or apply_patch instead. "
+        "On Windows PowerShell 5.1, chain commands with ';' (never '&&' or '||'), and never use 'which', 'ls -la', 'cat', 'grep', or wrap inside 'powershell -Command'. "
+        "Reserve this for builds, package installs, tests, git, or one-shot toolchain checks (e.g. 'node -v; npm -v')."
+    )
     args_schema = CommandArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
@@ -203,22 +240,17 @@ class StartBackgroundProcessTool(BaseTool):
             argv = wrap_sandboxed_command(
                 args.command, ctx.workspace, sandbox_mode=ctx.permissions.sandbox_mode
             )
-            proc = subprocess.Popen(
-                argv,
-                cwd=str(ctx.workspace),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
         else:
-            proc = subprocess.Popen(
-                args.command,
-                shell=True,
-                cwd=str(ctx.workspace),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
+            argv = _shell_argv(args.command)
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(ctx.workspace),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=_noninteractive_env(),
+            text=True,
+        )
         ctx.processes[proc.pid] = proc
         return ToolOutput(content=f"Started background process PID={proc.pid} ({args.command})")
 
