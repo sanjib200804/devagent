@@ -73,19 +73,6 @@ def test_windows_read_only_sandbox_flags(tmp_path: Path, monkeypatch: pytest.Mon
     assert sandbox_status() == "degraded:win32-no-os-sandbox"
 
 
-def test_windows_docker_sandbox_enforced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from devagent.security.os_sandbox import is_sandbox_supported, sandbox_status
-
-    monkeypatch.setattr("sys.platform", "win32")
-    monkeypatch.setattr("shutil.which", lambda cmd: "docker.exe" if cmd == "docker" else None)
-    monkeypatch.setattr("devagent.security.os_sandbox.check_docker_daemon", lambda: True)
-    argv = wrap_sandboxed_command("ls", tmp_path, sandbox_mode="read-only")
-    assert argv[0] == "docker"
-    assert "--network" in argv and "none" in argv
-    assert is_sandbox_supported() is True
-    assert sandbox_status() == "enforced:docker"
-
-
 async def test_browser_inspect_live_data_url(tmp_path: Path) -> None:
     pytest.importorskip("playwright.async_api")
     tool = BrowserInspectTool()

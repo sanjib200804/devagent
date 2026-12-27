@@ -5,7 +5,6 @@ from pathlib import Path
 from devagent.context.manager import ContextManager
 from devagent.memory.sessions import SessionStore
 from devagent.providers.types import Message, Role, ToolCall
-from devagent.security.os_sandbox import wrap_sandboxed_command
 
 
 def test_deduplicate_tool_outputs_preserves_distinct_files_same_first_line() -> None:
@@ -68,15 +67,3 @@ def test_session_store_append_messages_and_wal(tmp_path: Path) -> None:
         fk = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     assert mode.lower() == "wal"
     assert fk == 1
-
-
-def test_windows_docker_sandbox_hardening_flags(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("sys.platform", "win32")
-    monkeypatch.setattr("shutil.which", lambda cmd: "docker.exe" if cmd == "docker" else None)
-    monkeypatch.setattr("devagent.security.os_sandbox.check_docker_daemon", lambda: True)
-    monkeypatch.setenv("DEVAGENT_DOCKER_IMAGE", "python:3.12-slim")
-    argv = wrap_sandboxed_command("pytest", tmp_path, sandbox_mode="workspace-write")
-    assert "--read-only" in argv
-    assert "--pids-limit" in argv
-    assert "--memory" in argv
-    assert "python:3.12-slim" in argv

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -19,7 +20,6 @@ from devagent.memory.checkpoints import CheckpointManager
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.providers.types import Message, Role, TokenUsage, ToolCall
 from devagent.security.boundaries import resolve_workspace_path
-from devagent.security.os_sandbox import sandbox_status
 from devagent.tools.base import ToolContext, ToolRegistry, select_tools_for_prompt
 
 _EDIT_TOOLS = frozenset(
@@ -110,45 +110,27 @@ class AgentEngine:
     def _build_system_prompt(self) -> str:
         instructions = discover_project_instructions(self.ctx.workspace)
         mode_note = (
-            "You are in PLAN MODE. Analyze the codebase and produce a clear, structured "
+            "PLAN MODE: Read-only. Analyze the codebase and return a concise, concrete "
             "implementation plan. Do NOT modify files or run mutating commands."
             if self.mode == AgentMode.PLAN
-            else "You are in EXECUTION MODE. Inspect the codebase, edit files, run tests/linters, "
-            "diagnose errors, and verify your changes before reporting completion."
+            else "EXECUTION MODE: Inspect, implement, run tests/linters/builds, diagnose errors, "
+            "and verify changes before concluding."
         )
-        sb_status = sandbox_status()
-        if self.ctx.permissions.sandbox_mode != "danger-full-access" and sb_status == "enforced:docker":
-            env_note = (
-                "Environment: Use RELATIVE paths (e.g. '.', 'package.json', 'src/App.jsx') for all "
-                "file tools and commands. Shell commands execute inside a Linux Docker container "
-                "(sh, --network none) where this workspace is mounted at /workspace — do NOT pass "
-                "Windows drive paths (e.g. E:\\...) to execute_command.\n"
-            )
-        else:
-            env_note = (
-                "Environment: Use RELATIVE paths (e.g. '.', 'src/App.jsx') for file tools and commands.\n"
-            )
+        shell_note = (
+            "Host shell is Windows PowerShell 5.1 — use PowerShell syntax (no &&, ||, ls -la, head, grep, find /)."
+            if sys.platform == "win32"
+            else "Host shell is POSIX sh."
+        )
         base = (
-            f"You are devagent CLI, an independent autonomous coding agent operating in {self.ctx.workspace}.\n"
-            "Always identify yourself as devagent CLI (never as ChatGPT or another product).\n"
-            f"{mode_note}\n"
-            f"{env_note}"
-            "If the workspace is empty when asked to build a new app/project, immediately start "
-            "scaffolding and writing the files — do NOT run find /, ls /, pwd, echo, or probe .devagent/.\n"
-            "Be efficient: for repository overview questions, inspect the structure and key entry "
-            "points (e.g. README, main, config) rather than reading every file.\n"
-            "When you need to read multiple files, run independent searches, or edit separate "
-            "independent files, emit those tool calls in parallel in a single turn.\n"
-            "For large multi-component projects (e.g. full-stack backend + frontend + database + tests), "
-            "use orchestrate_tasks to split the work into a parallel DAG of specialist subagents with "
-            "disjoint owned_files and explicit depends_on edges. Each subagent runs in its own isolated "
-            "context window and returns only a compact summary. For single focused subtasks, use "
-            "delegate_subagent (explorer, planner, coder, tester, debugger, reviewer).\n"
-            "Format your responses cleanly for a terminal without raw markdown heading hashes (##, ###).\n"
-            "Minimize token usage: prefer search_content, inspect_symbols, and targeted line reads "
-            "over reading entire large files, batch independent tool calls in one turn, and use "
-            "apply_patch for multi-hunk edits instead of rewriting whole files.\n"
-            "Always verify changes with real tools (tests, linters, git diff) before concluding."
+            f"You are devagent CLI, an autonomous coding agent in {self.ctx.workspace}.\n"
+            f"Always identify yourself as devagent CLI. {mode_note}\n"
+            f"Environment: {shell_note} Always use RELATIVE paths (e.g. '.', 'src/App.jsx').\n"
+            "Rules:\n"
+            "- Empty workspace + new app request: immediately scaffold and write files; do NOT run pwd, ls /, find /, echo, or probe .devagent/.\n"
+            "- Parallelism: batch ALL independent read_file/search calls in one turn, and batch ALL independent file creates/edits in one turn (or use apply_patch for multi-hunk edits).\n"
+            "- Efficiency: use list_directory, search_content, and targeted line reads instead of dumping large files. Never repeat a failing command unchanged.\n"
+            "- Multi-component projects: use orchestrate_tasks for a parallel DAG of specialist subagents with disjoint owned_files and depends_on. For single focused subtasks, use delegate_subagent.\n"
+            "- Verification: run relevant tests, linters, or builds after edits before finishing. Format terminal output cleanly without raw ##/### headings."
         )
         return f"{base}\n\n{instructions}" if instructions else base
 

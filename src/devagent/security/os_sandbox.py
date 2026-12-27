@@ -2,45 +2,20 @@
 
 from __future__ import annotations
 
-import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
-
-
-def check_docker_daemon(timeout: float = 2.0) -> bool:
-    """Return True if the Docker CLI is present and the daemon responds."""
-    if not shutil.which("docker"):
-        return False
-    try:
-        proc = subprocess.run(
-            ["docker", "info", "--format", "{{.ServerVersion}}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
-        )
-        return proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
 
 
 def _win32_wsl_available() -> bool:
     return sys.platform == "win32" and shutil.which("wsl") is not None
 
 
-def _win32_docker_available() -> bool:
-    return sys.platform == "win32" and shutil.which("docker") is not None
-
-
 def is_sandbox_supported() -> bool:
     """Return True only when OS-level filesystem/network isolation is available and active."""
     if sys.platform.startswith("linux") and shutil.which("bwrap"):
         return True
-    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
-        return True
-    return _win32_docker_available() and check_docker_daemon()
+    return bool(sys.platform == "darwin" and shutil.which("sandbox-exec"))
 
 
 def sandbox_status() -> str:
@@ -49,10 +24,6 @@ def sandbox_status() -> str:
         return "enforced:bwrap"
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
         return "enforced:sandbox-exec"
-    if _win32_docker_available():
-        if check_docker_daemon():
-            return "enforced:docker"
-        return "degraded:docker-daemon-stopped"
     if _win32_wsl_available():
         return "partial:wsl"
     if sys.platform == "win32":
@@ -116,31 +87,6 @@ def wrap_sandboxed_command(command: str, workspace: Path, sandbox_mode: str = "w
         return ["sandbox-exec", "-p", profile, "sh", "-c", command]
 
     if sys.platform == "win32":
-        if _win32_docker_available() and check_docker_daemon():
-            mount_mode = "ro" if sandbox_mode == "read-only" else "rw"
-            image = os.environ.get("DEVAGENT_DOCKER_IMAGE", "alpine:latest")
-            return [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:rw,noexec,nosuid,size=64m",
-                "--pids-limit",
-                "128",
-                "--memory",
-                "512m",
-                "-v",
-                f"{ws}:/workspace:{mount_mode}",
-                "-w",
-                "/workspace",
-                image,
-                "sh",
-                "-c",
-                command,
-            ]
         if sandbox_mode == "read-only":
             return [
                 "powershell",
