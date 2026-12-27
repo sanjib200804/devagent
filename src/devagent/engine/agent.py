@@ -19,6 +19,7 @@ from devagent.memory.checkpoints import CheckpointManager
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.providers.types import Message, Role, TokenUsage, ToolCall
 from devagent.security.boundaries import resolve_workspace_path
+from devagent.security.os_sandbox import sandbox_status
 from devagent.tools.base import ToolContext, ToolRegistry, select_tools_for_prompt
 
 _EDIT_TOOLS = frozenset(
@@ -115,10 +116,25 @@ class AgentEngine:
             else "You are in EXECUTION MODE. Inspect the codebase, edit files, run tests/linters, "
             "diagnose errors, and verify your changes before reporting completion."
         )
+        sb_status = sandbox_status()
+        if self.ctx.permissions.sandbox_mode != "danger-full-access" and sb_status == "enforced:docker":
+            env_note = (
+                "Environment: Use RELATIVE paths (e.g. '.', 'package.json', 'src/App.jsx') for all "
+                "file tools and commands. Shell commands execute inside a Linux Docker container "
+                "(sh, --network none) where this workspace is mounted at /workspace — do NOT pass "
+                "Windows drive paths (e.g. E:\\...) to execute_command.\n"
+            )
+        else:
+            env_note = (
+                "Environment: Use RELATIVE paths (e.g. '.', 'src/App.jsx') for file tools and commands.\n"
+            )
         base = (
             f"You are devagent CLI, an independent autonomous coding agent operating in {self.ctx.workspace}.\n"
             "Always identify yourself as devagent CLI (never as ChatGPT or another product).\n"
             f"{mode_note}\n"
+            f"{env_note}"
+            "If the workspace is empty when asked to build a new app/project, immediately start "
+            "scaffolding and writing the files — do NOT run find /, ls /, pwd, echo, or probe .devagent/.\n"
             "Be efficient: for repository overview questions, inspect the structure and key entry "
             "points (e.g. README, main, config) rather than reading every file.\n"
             "When you need to read multiple files, run independent searches, or edit separate "
