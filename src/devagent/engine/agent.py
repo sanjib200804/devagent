@@ -3,20 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from devagent.context.manager import ContextManager, discover_project_instructions
 from devagent.engine.scheduler import ToolScheduler
+from devagent.engine.tracer import ExecutionTracer
 from devagent.hooks.runner import HookRunner
 from devagent.memory.checkpoints import CheckpointManager
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.providers.types import Message, Role, TokenUsage, ToolCall
 from devagent.security.boundaries import resolve_workspace_path
 from devagent.tools.base import ToolContext, ToolRegistry, select_tools_for_prompt
+
+_EDIT_TOOLS = frozenset(
+    {
+        "edit_file",
+        "edit_file_lines",
+        "write_file",
+        "create_file",
+        "delete_file",
+        "apply_patch",
+        "move_file",
+    }
+)
 
 
 class AgentMode(StrEnum):
@@ -60,6 +75,8 @@ class AgentEngine:
         max_budget_usd: float | None = None,
         auto_memory: bool = False,
         dynamic_tools: bool = True,
+        tracer: ExecutionTracer | None = None,
+        llm_compaction: bool = False,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -72,6 +89,8 @@ class AgentEngine:
         self.max_budget_usd = max_budget_usd
         self.auto_memory = auto_memory
         self.dynamic_tools = dynamic_tools
+        self.tracer = tracer
+        self.llm_compaction = llm_compaction
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
             max_context_tokens=provider.capabilities.context_window,
@@ -123,6 +142,7 @@ class AgentEngine:
             self.history[0] = Message(role=Role.SYSTEM, content=self._build_system_prompt())
 
         self.history.append(Message(role=Role.USER, content=user_prompt))
+        await self.hooks.run_event("user_prompt_submit", payload={"prompt": user_prompt[:500]})
 
         tools_schema = (
             self.registry.to_openai_tools(
@@ -139,12 +159,17 @@ class AgentEngine:
         turn_iter = itertools.count(1) if self.max_turns == 0 else range(1, self.max_turns + 1)
         for turn in turn_iter:
             if self.max_budget_usd is not None and self.total_usage.estimated_cost_usd >= self.max_budget_usd:
+                if self.tracer:
+                    self.tracer.log_cost_summary()
                 return AgentResult(
                     final_text=f"Stopped: reached max budget (${self.max_budget_usd:.2f}).",
                     turns=turn - 1,
                     usage=self.total_usage,
                 )
             if self._cancel_event.is_set():
+                await self.hooks.run_event("stop", payload={"reason": "cancelled"})
+                if self.tracer:
+                    self.tracer.log_cost_summary()
                 return AgentResult(
                     final_text="Cancelled by user.",
                     turns=turn - 1,
@@ -152,11 +177,23 @@ class AgentEngine:
                     cancelled=True,
                 )
 
-            self.history = self.context_mgr.compact_messages(self.history)
+            budget_tokens = int(self.context_mgr.max_context_tokens * 0.80)
+            if self.context_mgr.total_tokens(self.history) > budget_tokens:
+                if self.llm_compaction:
+                    self.history = await self.context_mgr.compact_messages_async(
+                        self.history, provider=self.provider
+                    )
+                else:
+                    self.history = self.context_mgr.compact_messages(self.history)
+            else:
+                self.history = self.context_mgr.deduplicate_tool_outputs(self.history)
+            if self.tracer:
+                self.tracer.log_turn_start(turn)
             if self.callbacks.on_status:
                 label = f"Turn {turn}" if self.max_turns == 0 else f"Turn {turn}/{self.max_turns}"
                 self.callbacks.on_status(f"{label} — thinking...")
 
+            t_llm = time.monotonic()
             if stream and self.provider.capabilities.supports_streaming:
                 chunks: list[str] = []
                 tool_calls: list[ToolCall] = []
@@ -186,10 +223,20 @@ class AgentEngine:
                 if resp.content and self.callbacks.on_text:
                     self.callbacks.on_text(resp.content)
 
+            llm_latency_ms = (time.monotonic() - t_llm) * 1000
             self.total_usage.prompt_tokens += resp.usage.prompt_tokens
             self.total_usage.completion_tokens += resp.usage.completion_tokens
             self.total_usage.total_tokens += resp.usage.total_tokens
+            self.total_usage.cached_tokens += resp.usage.cached_tokens
             self.total_usage.estimated_cost_usd += resp.usage.estimated_cost_usd
+            if self.tracer:
+                self.tracer.log_llm_call(
+                    component="main",
+                    model=resp.model,
+                    usage=resp.usage,
+                    latency_ms=llm_latency_ms,
+                    tool_call_count=len(resp.tool_calls),
+                )
 
             assistant_msg = Message(
                 role=Role.ASSISTANT,
@@ -210,6 +257,9 @@ class AgentEngine:
                             )
                         )
                         continue
+                await self.hooks.run_event("on_complete", payload={"turns": turn})
+                if self.tracer:
+                    self.tracer.log_cost_summary()
                 return AgentResult(
                     final_text=resp.content or "",
                     turns=turn,
@@ -266,38 +316,87 @@ class AgentEngine:
                         f"Tools: {len(resp.tool_calls)} call(s) · total: {total_tool_calls}"
                     )
 
+            turn_cp = None
+            allowed_calls: list[ToolCall] = []
+            vetoed_messages: dict[str, str] = {}
             for tc in resp.tool_calls:
                 if self.callbacks.on_tool_start:
                     self.callbacks.on_tool_start(tc)
-                if tc.name in ("edit_file", "edit_file_lines", "write_file", "create_file", "delete_file"):
-                    target = tc.arguments.get("path")
-                    if isinstance(target, str):
-                        try:
-                            cp = self.checkpoints.begin_turn()
-                            cp.snapshot(resolve_workspace_path(self.ctx.workspace, target))
-                        except Exception:
-                            pass
+                if self.hooks.hooks.get("pre_tool"):
+                    pre_res = await self.hooks.run_event(
+                        "pre_tool",
+                        payload={"tool": tc.name, "arguments": tc.arguments},
+                        tool_name=tc.name,
+                    )
+                    if HookRunner.is_vetoed(pre_res):
+                        reason = "; ".join(out for code, out in pre_res if code == 2 and out) or "Blocked by pre_tool hook."
+                        vetoed_messages[tc.id] = f"Hook vetoed {tc.name}: {reason}"
+                        continue
+                if tc.name in _EDIT_TOOLS:
+                    paths_to_snap: list[str] = []
+                    if tc.name == "apply_patch" and isinstance(tc.arguments.get("hunks"), list):
+                        for hunk in tc.arguments["hunks"]:
+                            if isinstance(hunk, dict) and isinstance(hunk.get("path"), str):
+                                paths_to_snap.append(hunk["path"])
+                    else:
+                        for key in ("path", "file_path", "source", "destination", "src", "dst"):
+                            val = tc.arguments.get(key)
+                            if isinstance(val, str) and val:
+                                paths_to_snap.append(val)
+                    if paths_to_snap:
+                        if turn_cp is None:
+                            turn_cp = self.checkpoints.begin_turn()
+                        for target in paths_to_snap:
+                            with contextlib.suppress(Exception):
+                                turn_cp.snapshot(resolve_workspace_path(self.ctx.workspace, target))
+                allowed_calls.append(tc)
 
-            results = await self.scheduler.execute_batch(resp.tool_calls, self.ctx)
+            t_tools = time.monotonic()
+            exec_results = await self.scheduler.execute_batch(allowed_calls, self.ctx) if allowed_calls else []
+            tools_duration_ms = (time.monotonic() - t_tools) * 1000
+            exec_by_id = {r.tool_call_id: r for r in exec_results}
+
             if any(
-                tc.name in ("edit_file", "edit_file_lines", "write_file", "create_file", "delete_file")
-                and not res.is_error
-                for tc, res in zip(resp.tool_calls, results, strict=True)
+                tc.name in _EDIT_TOOLS and not exec_by_id[tc.id].is_error
+                for tc in allowed_calls
+                if tc.id in exec_by_id
             ):
                 edited_any = True
                 verified_after_edit = False
                 await self.hooks.run_event("post_edit")
-            if any(tc.name == "execute_tests" and not res.is_error for tc, res in zip(resp.tool_calls, results, strict=True)):
+            if any(
+                tc.name == "execute_tests" and not exec_by_id[tc.id].is_error
+                for tc in allowed_calls
+                if tc.id in exec_by_id
+            ):
                 verified_after_edit = True
                 if self.auto_memory:
                     from devagent.memory.project_memory import AutoMemory
 
                     AutoMemory(self.ctx.workspace).append("Verified passing test run.")
-            for tc, res in zip(resp.tool_calls, results, strict=True):
+
+            for tc in resp.tool_calls:
+                if tc.id in vetoed_messages:
+                    content = vetoed_messages[tc.id]
+                    if self.tracer:
+                        self.tracer.log_tool_call(tc.name, is_error=True)
+                    if self.callbacks.on_tool_end:
+                        self.callbacks.on_tool_end(tc, content, True)
+                    self.history.append(
+                        Message(role=Role.TOOL, tool_call_id=tc.id, name=tc.name, content=content)
+                    )
+                    continue
+                res = exec_by_id[tc.id]
+                if self.tracer:
+                    self.tracer.log_tool_call(
+                        res.name,
+                        is_error=res.is_error,
+                        duration_ms=tools_duration_ms / max(1, len(allowed_calls)),
+                    )
                 if tc.name == "read_file" and not res.is_error:
-                    target = tc.arguments.get("path")
-                    if isinstance(target, str):
-                        self.context_mgr.record_inspected_file(target, res.content)
+                    read_target = tc.arguments.get("path")
+                    if isinstance(read_target, str):
+                        self.context_mgr.record_inspected_file(read_target, res.content)
                 truncated = self.context_mgr.truncate_tool_output(res.tool_call_id, res.content)
                 if self.callbacks.on_tool_end:
                     self.callbacks.on_tool_end(tc, truncated, res.is_error)
@@ -310,6 +409,8 @@ class AgentEngine:
                     )
                 )
 
+        if self.tracer:
+            self.tracer.log_cost_summary()
         return AgentResult(
             final_text="Reached maximum turn limit without final completion.",
             turns=self.max_turns,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,21 +11,36 @@ from pathlib import Path
 from pydantic import BaseModel, Field, field_validator
 
 from devagent.security.boundaries import validate_command
+from devagent.security.os_sandbox import is_sandbox_supported, wrap_sandboxed_command
 from devagent.security.permissions import PermissionCategory
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 
 
-async def _run_shell(command: str, cwd: Path, timeout: float = 60.0) -> tuple[int, str]:
+async def _run_shell(
+    command: str,
+    cwd: Path,
+    timeout: float = 60.0,
+    sandbox_mode: str = "workspace-write",
+) -> tuple[int, str]:
     ok, reason = validate_command(command)
     if not ok:
         return 1, reason
 
-    proc = await asyncio.create_subprocess_shell(
-        command,
-        cwd=str(cwd),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
+    if sandbox_mode != "danger-full-access" and is_sandbox_supported():
+        argv = wrap_sandboxed_command(command, cwd, sandbox_mode=sandbox_mode)
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+    else:
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
     try:
         stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
@@ -56,7 +72,12 @@ class ExecuteCommandTool(BaseTool):
     read_only = False
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
-        code, out = await _run_shell(args.command, ctx.workspace, args.timeout)
+        code, out = await _run_shell(
+            args.command,
+            ctx.workspace,
+            args.timeout,
+            sandbox_mode=ctx.permissions.sandbox_mode,
+        )
         return ToolOutput(
             content=f"[exit_code={code}]\n{out}".strip(),
             is_error=(code != 0),
@@ -83,7 +104,12 @@ class ExecutePythonTool(BaseTool):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        try:
+            stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return ToolOutput(content="[exit_code=124]\nPython snippet timed out after 30.0s.", is_error=True)
         out = stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else ""
         code = proc.returncode or 0
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
@@ -102,7 +128,9 @@ class ExecuteTestsTool(BaseTool):
 
     async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
         cmd = args.command or f'"{sys.executable}" -m pytest -q'
-        code, out = await _run_shell(cmd, ctx.workspace, timeout=120.0)
+        code, out = await _run_shell(
+            cmd, ctx.workspace, timeout=120.0, sandbox_mode=ctx.permissions.sandbox_mode
+        )
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
@@ -115,7 +143,9 @@ class ExecuteLinterTool(BaseTool):
 
     async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
         cmd = args.command or f'"{sys.executable}" -m ruff check .'
-        code, out = await _run_shell(cmd, ctx.workspace, timeout=60.0)
+        code, out = await _run_shell(
+            cmd, ctx.workspace, timeout=60.0, sandbox_mode=ctx.permissions.sandbox_mode
+        )
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
@@ -128,7 +158,9 @@ class ExecuteTypecheckTool(BaseTool):
 
     async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
         cmd = args.command or f'"{sys.executable}" -m mypy .'
-        code, out = await _run_shell(cmd, ctx.workspace, timeout=90.0)
+        code, out = await _run_shell(
+            cmd, ctx.workspace, timeout=90.0, sandbox_mode=ctx.permissions.sandbox_mode
+        )
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
@@ -140,7 +172,9 @@ class ExecuteBuildTool(BaseTool):
     read_only = False
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
-        code, out = await _run_shell(args.command, ctx.workspace, args.timeout)
+        code, out = await _run_shell(
+            args.command, ctx.workspace, args.timeout, sandbox_mode=ctx.permissions.sandbox_mode
+        )
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
@@ -198,5 +232,17 @@ class TerminateProcessTool(BaseTool):
         proc = ctx.processes.get(args.pid)
         if proc is None:
             return ToolOutput(content=f"No tracked process with PID {args.pid}.", is_error=True)
-        proc.terminate()
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        else:
+            try:
+                os.killpg(os.getpgid(proc.pid), 15)
+            except OSError:
+                proc.terminate()
+        ctx.processes.pop(args.pid, None)
         return ToolOutput(content=f"Terminated PID {args.pid}.")

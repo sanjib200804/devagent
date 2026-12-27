@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from devagent.security.boundaries import redact_secrets
 from devagent.security.permissions import PermissionCategory, PermissionManager
@@ -29,7 +29,7 @@ class ToolOutput(BaseModel):
 
     content: str
     is_error: bool = False
-    metadata: dict[str, Any] = field(default_factory=dict) if False else {}
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class BaseTool(ABC):
@@ -43,7 +43,7 @@ class BaseTool(ABC):
     read_only: bool = True
 
     @abstractmethod
-    async def run(self, args: BaseModel, ctx: ToolContext) -> ToolOutput: ...
+    async def run(self, args: Any, ctx: ToolContext) -> ToolOutput: ...
 
     def to_openai_schema(self) -> dict[str, Any]:
         schema = self.args_schema.model_json_schema()
@@ -88,7 +88,14 @@ class ToolRegistry:
         except ValidationError as exc:
             return ToolOutput(content=f"Invalid arguments for {name}: {exc}", is_error=True)
 
-        summary = f"{name}({raw_args})"
+        target_val = (
+            raw_args.get("command")
+            or raw_args.get("path")
+            or raw_args.get("file_path")
+            or raw_args.get("url")
+            or ""
+        )
+        summary = str(target_val) if target_val else f"{name}({raw_args})"
         allowed = await ctx.permissions.check(tool.permission, name, summary)
         if not allowed:
             return ToolOutput(

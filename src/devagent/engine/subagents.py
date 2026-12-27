@@ -89,6 +89,56 @@ ROLE_TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
             "read_messages",
         }
     ),
+    "coder": frozenset(
+        {
+            "read_file",
+            "write_file",
+            "create_file",
+            "edit_file",
+            "edit_file_lines",
+            "apply_patch",
+            "delete_file",
+            "move_file",
+            "list_directory",
+            "search_files",
+            "search_content",
+            "execute_tests",
+            "execute_command",
+            "execute_linter",
+            "execute_typecheck",
+            "execute_build",
+            "lsp_diagnostics",
+            "git_status",
+            "git_diff",
+            "post_message",
+            "read_messages",
+        }
+    ),
+    "debugger": frozenset(
+        {
+            "read_file",
+            "write_file",
+            "edit_file",
+            "edit_file_lines",
+            "apply_patch",
+            "list_directory",
+            "search_files",
+            "search_content",
+            "execute_tests",
+            "execute_command",
+            "execute_python",
+            "execute_linter",
+            "execute_typecheck",
+            "lsp_diagnostics",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "find_references",
+            "inspect_symbols",
+            "post_message",
+            "read_messages",
+        }
+    ),
     "tester": frozenset(
         {
             "read_file",
@@ -186,6 +236,7 @@ async def run_specialist(
         else:
             worktree_dir = None
 
+    preserve_worktree = False
     try:
         engine = AgentEngine(
             provider=provider,
@@ -193,9 +244,25 @@ async def run_specialist(
             ctx=run_ctx,
             max_turns=max_turns,
         )
-        return await engine.run(f"[{role_name.upper()} TASK]\n{prompt_prefix}\n\n{task}")
-    finally:
+        result = await engine.run(f"[{role_name.upper()} TASK]\n{prompt_prefix}\n\n{task}")
         if worktree_dir is not None and worktree_dir.exists():
+            status_proc = await asyncio.create_subprocess_exec(
+                "git",
+                "status",
+                "--porcelain",
+                cwd=str(worktree_dir),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_b, _ = await status_proc.communicate()
+            if stdout_b.strip():
+                preserve_worktree = True
+                result.final_text = (
+                    f"{result.final_text}\n\n[Worktree preserved with changes at {worktree_dir}]"
+                ).strip()
+        return result
+    finally:
+        if worktree_dir is not None and worktree_dir.exists() and not preserve_worktree:
             cleanup = await asyncio.create_subprocess_exec(
                 "git",
                 "worktree",

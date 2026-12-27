@@ -35,12 +35,12 @@ def _win32_docker_available() -> bool:
 
 
 def is_sandbox_supported() -> bool:
-    """Return True only when OS-level filesystem/network isolation is available."""
+    """Return True only when OS-level filesystem/network isolation is available and active."""
     if sys.platform.startswith("linux") and shutil.which("bwrap"):
         return True
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
         return True
-    return bool(_win32_docker_available())
+    return _win32_docker_available() and check_docker_daemon()
 
 
 def sandbox_status() -> str:
@@ -50,7 +50,9 @@ def sandbox_status() -> str:
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
         return "enforced:sandbox-exec"
     if _win32_docker_available():
-        return "enforced:docker"
+        if check_docker_daemon():
+            return "enforced:docker"
+        return "degraded:docker-daemon-stopped"
     if _win32_wsl_available():
         return "partial:wsl"
     if sys.platform == "win32":
@@ -68,6 +70,13 @@ def wrap_sandboxed_command(command: str, workspace: Path, sandbox_mode: str = "w
         ro_flag = "--ro-bind" if sandbox_mode == "read-only" else "--bind"
         argv = [
             "bwrap",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--unshare-net",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
             "--ro-bind",
             "/usr",
             "/usr",
@@ -88,7 +97,6 @@ def wrap_sandboxed_command(command: str, workspace: Path, sandbox_mode: str = "w
                 ws,
                 "--tmpfs",
                 "/tmp",
-                "--unshare-net",
                 "sh",
                 "-c",
                 command,
@@ -96,13 +104,19 @@ def wrap_sandboxed_command(command: str, workspace: Path, sandbox_mode: str = "w
         )
         return argv
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
-        profile = "(version 1) (allow default) (deny network*)"
+        escaped_ws = ws.replace("\\", "\\\\").replace('"', '\\"')
         if sandbox_mode == "read-only":
-            profile += " (deny file-write*)"
+            profile = "(version 1) (allow default) (deny network*) (deny file-write*)"
+        else:
+            profile = (
+                f'(version 1) (allow default) (deny network*) (deny file-write*) '
+                f'(allow file-write* (subpath "{escaped_ws}") '
+                f'(subpath "/tmp") (subpath "/private/tmp") (literal "/dev/null"))'
+            )
         return ["sandbox-exec", "-p", profile, "sh", "-c", command]
 
     if sys.platform == "win32":
-        if _win32_docker_available():
+        if _win32_docker_available() and check_docker_daemon():
             mount_mode = "ro" if sandbox_mode == "read-only" else "rw"
             image = os.environ.get("DEVAGENT_DOCKER_IMAGE", "alpine:latest")
             return [

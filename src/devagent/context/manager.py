@@ -92,8 +92,8 @@ class ContextManager:
         self.truncated_outputs: dict[str, str] = {}
         self.inspected_files: dict[str, str] = {}
 
-    def total_tokens(self, messages: list[Message]) -> int:
-        total = 0
+    def total_tokens(self, messages: list[Message], tool_schema_tokens: int = 0) -> int:
+        total = tool_schema_tokens
         for m in messages:
             total += 4  # per-message framing overhead
             if m.content:
@@ -162,7 +162,7 @@ class ContextManager:
         return out
 
     def compact_messages(self, messages: list[Message], keep_recent: int = 10) -> list[Message]:
-        """Deduplicate and compact older messages while preserving decisions and recent context."""
+        """Deduplicate and compact older messages while preserving tool-call pairs and decisions."""
         messages = self.deduplicate_tool_outputs(messages)
         budget = int(self.max_context_tokens * 0.80)
         if self.total_tokens(messages) <= budget:
@@ -192,8 +192,20 @@ class ContextManager:
         if len(non_system) <= effective_keep:
             return [*system_msgs, *non_system]
 
-        older = non_system[:-effective_keep]
-        recent = non_system[-effective_keep:]
+        split_idx = len(non_system) - effective_keep
+        # Never split between an assistant tool_call message and its tool responses
+        while split_idx > 0 and non_system[split_idx].role == Role.TOOL:
+            split_idx -= 1
+
+        older = non_system[:split_idx]
+        recent = non_system[split_idx:]
+        # Drop any truly orphaned leading tool messages
+        while recent and recent[0].role == Role.TOOL:
+            recent = recent[1:]
+
+        if not older:
+            return [*system_msgs, *recent]
+
         preserved: list[str] = []
         for m in older:
             if not m.content:
@@ -203,11 +215,12 @@ class ContextManager:
             else:
                 preserved.append(f"- {m.role.value}: {m.content[:100].replace(chr(10), ' ')}")
 
-        summary_msg = Message(
-            role=Role.SYSTEM,
-            content="[Compacted Earlier Conversation]\n" + "\n".join(preserved[:25]),
-        )
-        return [*system_msgs, summary_msg, *recent]
+        summary_block = "[Compacted Earlier Conversation]\n" + "\n".join(preserved[:25])
+        if system_msgs:
+            merged_content = ((system_msgs[0].content or "") + "\n\n" + summary_block).strip()
+            merged_system = system_msgs[0].model_copy(update={"content": merged_content})
+            return [merged_system, *recent]
+        return [Message(role=Role.SYSTEM, content=summary_block), *recent]
 
     async def compact_messages_async(
         self,
@@ -221,9 +234,11 @@ class ContextManager:
             return compacted
         if len(compacted) == len(messages):
             return compacted
-        # Summarize the heuristic compacted block with the provider
+        # Summarize the heuristic compacted block inside the leading system message
+        marker = "[Compacted Earlier Conversation]"
         for idx, m in enumerate(compacted):
-            if m.role == Role.SYSTEM and m.content and m.content.startswith("[Compacted Earlier Conversation]"):
+            if m.role == Role.SYSTEM and m.content and marker in m.content:
+                prefix, _, block = m.content.partition(marker)
                 try:
                     resp = await provider.complete(
                         [
@@ -231,14 +246,12 @@ class ContextManager:
                                 role=Role.SYSTEM,
                                 content="Summarize the following conversation history concisely, preserving all decisions, file paths, and requirements.",
                             ),
-                            Message(role=Role.USER, content=m.content),
+                            Message(role=Role.USER, content=marker + block),
                         ]
                     )
                     if resp.content:
-                        compacted[idx] = Message(
-                            role=Role.SYSTEM,
-                            content=f"[Compacted Earlier Conversation]\n{resp.content.strip()}",
-                        )
+                        updated = f"{prefix.rstrip()}\n\n{marker}\n{resp.content.strip()}".strip()
+                        compacted[idx] = m.model_copy(update={"content": updated})
                 except Exception:
                     pass
                 break
@@ -300,9 +313,11 @@ class IncrementalCodeIndex:
         self._init_db()
 
     def _init_db(self) -> None:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         try:
             with conn:
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA busy_timeout = 5000")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS file_meta (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL)"
                 )

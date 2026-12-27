@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from devagent.engine.subagents import run_specialist
 from devagent.providers.litellm_adapter import BaseProvider
+from devagent.providers.types import TokenUsage
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput, ToolRegistry
 
 
@@ -134,6 +135,7 @@ class Orchestrator:
         self.ctx = ctx
         self.board = MessageBoard()
         self.max_parallel_agents = max(1, max_parallel_agents)
+        self.total_usage = TokenUsage()
 
     @staticmethod
     def validate_dag(nodes: list[SubtaskNode]) -> None:
@@ -219,6 +221,11 @@ class Orchestrator:
                         ctx=self.ctx,
                         extra_tools=board_tools,
                     )
+                    self.total_usage.prompt_tokens += res.usage.prompt_tokens
+                    self.total_usage.completion_tokens += res.usage.completion_tokens
+                    self.total_usage.total_tokens += res.usage.total_tokens
+                    self.total_usage.cached_tokens += res.usage.cached_tokens
+                    self.total_usage.estimated_cost_usd += res.usage.estimated_cost_usd
                     return SubtaskResult(
                         id=node.id,
                         role=node.role,
@@ -300,5 +307,19 @@ class Orchestrator:
                 completed[nid] = res
                 if not res.success and any(n.id == nid for n in nodes if n.on_failure == "abort"):
                     aborted = True
+            if aborted and running:
+                for task, r_nid in list(running.items()):
+                    if not task.done():
+                        task.cancel()
+                    completed[r_nid] = SubtaskResult(
+                        id=r_nid,
+                        role=next((n.role for n in nodes if n.id == r_nid), ""),
+                        output="Cancelled due to DAG abort.",
+                        success=False,
+                        attempts=0,
+                        skipped=True,
+                    )
+                await asyncio.gather(*running.keys(), return_exceptions=True)
+                running.clear()
 
         return completed

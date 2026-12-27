@@ -25,16 +25,17 @@ HOOK_EVENTS = (
 class HookRunner:
     """Runs configured shell hooks on lifecycle events with optional tool matchers and veto (exit 2)."""
 
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, trust_workspace: bool = True) -> None:
         self.workspace = workspace
+        self.trust_workspace = trust_workspace
         self.hooks: dict[str, list[dict[str, str]]] = {e: [] for e in HOOK_EVENTS}
         self._load()
 
     def _load(self) -> None:
-        for path in (
-            Path.home() / ".devagent" / "hooks.yaml",
-            self.workspace / ".devagent" / "hooks.yaml",
-        ):
+        paths = [Path.home() / ".devagent" / "hooks.yaml"]
+        if self.trust_workspace:
+            paths.append(self.workspace / ".devagent" / "hooks.yaml")
+        for path in paths:
             try:
                 if not path.is_file():
                     continue
@@ -53,7 +54,7 @@ class HookRunner:
                                     )
                                 else:
                                     self.hooks[key].append({"command": str(item), "matcher": ""})
-            except OSError:
+            except (OSError, yaml.YAMLError):
                 continue
 
     @staticmethod
@@ -66,6 +67,7 @@ class HookRunner:
         event: str,
         payload: dict[str, Any] | None = None,
         tool_name: str = "",
+        timeout: float = 30.0,
     ) -> list[tuple[int, str]]:
         """Execute all matching commands registered for event, returning [(exit_code, output)]."""
         results: list[tuple[int, str]] = []
@@ -78,8 +80,14 @@ class HookRunner:
 
         for entry in self.hooks.get(event, []):
             matcher = entry.get("matcher", "")
-            if matcher and tool_name and not re.search(matcher, tool_name):
-                continue
+            if matcher:
+                if not tool_name:
+                    continue
+                try:
+                    if not re.search(matcher, tool_name):
+                        continue
+                except re.error:
+                    continue
             proc = await asyncio.create_subprocess_shell(
                 entry["command"],
                 cwd=str(self.workspace),
@@ -87,7 +95,13 @@ class HookRunner:
                 stderr=asyncio.subprocess.STDOUT,
                 env=env,
             )
-            out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            try:
+                out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                results.append((124, f"Hook timed out after {timeout}s."))
+                continue
             out = out_bytes.decode("utf-8", errors="replace") if out_bytes else ""
             results.append((proc.returncode or 0, out.strip()))
         return results

@@ -5,7 +5,7 @@
 [![Typing SVG](https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=22&pause=1000&color=38BDF8&center=true&vCenter=true&width=650&lines=Autonomous+Coding+CLI+Agent;Multi-Provider+via+LiteLLM+(Claude+%7C+Gemini+%7C+Local);Granular+Permissions+%2B+Hooks+%2B+MCP+%2B+Subagents)](https://github.com/sanjib200804/devagent)
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-66%20Passed-10B981?style=for-the-badge&logo=pytest&logoColor=white)](#)
+[![Tests](https://img.shields.io/badge/Tests-102%2B%20Passed-10B981?style=for-the-badge&logo=pytest&logoColor=white)](#)
 [![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?style=for-the-badge&logo=ruff&logoColor=black)](#)
 [![Docs](https://img.shields.io/badge/Interactive%20Docs-Open%20HTML-A78BFA?style=for-the-badge)](docs/index.html)
 
@@ -21,8 +21,7 @@
 - **Context & Memory**: `ContextManager` with call-arg/hash-based `read_file` deduplication, tool-aware token estimation, LLM-backed `compact_messages_async()`, persistent incremental SQLite FTS5 `IncrementalCodeIndex`, WAL-mode SQLite `SessionStore` (incremental `append_messages()`), `ProjectMemory`, and `CheckpointManager`.
 - **Resilience & Observability**: `FallbackProvider` with per-provider circuit breaker failover, expanded Anthropic/Gemini prompt-cache breakpoints, `ExecutionTracer` (JSONL traces under `.devagent/traces/`), `CostTracker` component breakdown, and `benchmarks/eval_traces.py`.
 - **Tools & Browser**: Filesystem, atomic multi-hunk `apply_patch`, Git, Terminal, Tree-sitter + `lsp_diagnostics` (`pyright`/`ruff`/`tsc`/`gopls`), `MCPClient` (stdio + HTTP/SSE + OAuth2), and `browser_inspect` (optional Playwright navigation, click, fill, console errors, screenshots, accessibility snapshots, `BrowserSessionManager`).
-- **Security**: `PermissionManager` allow/deny/ask rules, workspace path/symlink boundary checks, secret redaction, and hardened OS sandboxing (`bwrap` with `/lib`/`/lib64`/`/etc/ssl`/`sys.prefix` on Linux, `sandbox-exec` on macOS, resource-limited Docker with configurable `DEVAGENT_DOCKER_IMAGE` on Windows).
-- **Audit & Benchmarks**: See [`audit_report/`](audit_report/EXECUTIVE_SUMMARY.md) for the competitive audit, gap analysis, and verification results.
+- **Security**: `PermissionManager` allow/deny/ask rules, workspace path/symlink boundary checks, secret redaction, and hardened OS sandboxing (`bwrap` with `--die-with-parent`/`--unshare-pid`/`--proc`/`--dev` on Linux, workspace-scoped `sandbox-exec` on macOS, daemon-checked resource-limited Docker with configurable `DEVAGENT_DOCKER_IMAGE` on Windows).
 
 ---
 

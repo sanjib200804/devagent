@@ -141,8 +141,10 @@ async def prompt_permission(category: PermissionCategory, tool_name: str, summar
         def _tab(event: object) -> None:
             event.app.exit(result="comment")  # type: ignore[attr-defined]
 
-        app = Application(
-            layout=Layout(Window(FormattedTextControl(_get_text))),
+        from prompt_toolkit.formatted_text import FormattedText
+
+        app: Application[str] = Application(
+            layout=Layout(Window(FormattedTextControl(lambda: FormattedText(_get_text())))),
             key_bindings=kb,
             full_screen=False,
         )

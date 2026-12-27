@@ -18,12 +18,19 @@ ApprovalCallback = Callable[[PermissionCategory, str, str], Awaitable[bool | str
 
 
 def _match_rule(rule: str, tool_name: str, summary: str) -> bool:
-    """Match a rule like 'tool_name' or 'tool_name(pattern)' against tool_name and summary."""
+    """Match a rule like 'tool_name' or 'tool_name(pattern)' against tool_name and target summary."""
     if "(" in rule and rule.endswith(")"):
         r_tool, pattern = rule[:-1].split("(", 1)
         if r_tool != tool_name:
             return False
-        return fnmatch.fnmatch(summary, pattern) or pattern in summary
+        # Match against the target value directly via glob pattern
+        if fnmatch.fnmatch(summary, pattern):
+            return True
+        # Also allow matching the extracted value if caller passed "tool_name(arg)"
+        if summary.startswith(f"{tool_name}(") and summary.endswith(")"):
+            inner = summary[len(tool_name) + 1 : -1]
+            return fnmatch.fnmatch(inner, pattern)
+        return False
     return rule == tool_name
 
 
@@ -70,7 +77,6 @@ class PermissionManager:
         if (
             self.sandbox_mode == "read-only"
             and category in (PermissionCategory.WRITE, PermissionCategory.EXECUTION)
-            and not any(_match_rule(r, tool_name, summary) for r in self.allow_rules)
         ):
             return False
         force_ask = any(_match_rule(r, tool_name, summary) for r in self.ask_rules)

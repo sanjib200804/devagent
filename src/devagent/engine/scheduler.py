@@ -122,7 +122,7 @@ class ToolScheduler:
                         content=out.content,
                         is_error=out.is_error,
                     )
-                except BaseException as exc:
+                except Exception as exc:
                     return ToolResult(
                         tool_call_id=tc.id,
                         name=tc.name,
@@ -132,6 +132,7 @@ class ToolScheduler:
 
         for wave in waves:
             seen_signatures: dict[str, int] = {}
+            dup_map: dict[int, int] = {}
             to_run: list[tuple[int, ToolCall]] = []
 
             for idx in wave:
@@ -141,15 +142,7 @@ class ToolScheduler:
                 if is_read_only:
                     sig = f"{c.name}:{json.dumps(c.arguments, sort_keys=True)}"
                     if sig in seen_signatures:
-                        prev_idx = seen_signatures[sig]
-                        to_run_dup = prev_idx
-                        # Will copy result right after wave completes
-                        results[idx] = ToolResult(
-                            tool_call_id=c.id,
-                            name=c.name,
-                            content=f"__DUP__:{to_run_dup}",
-                            is_error=False,
-                        )
+                        dup_map[idx] = seen_signatures[sig]
                         continue
                     seen_signatures[sig] = idx
                 to_run.append((idx, c))
@@ -163,17 +156,15 @@ class ToolScheduler:
                     results[idx] = res
 
             # Resolve deduplicated read-only placeholders within the wave
-            for idx in wave:
-                res = results[idx]
-                if res is not None and res.content.startswith("__DUP__:"):
-                    prev_idx = int(res.content.split(":", 1)[1])
-                    prev = results[prev_idx]
-                    if prev is not None:
-                        results[idx] = ToolResult(
-                            tool_call_id=res.tool_call_id,
-                            name=res.name,
-                            content=prev.content,
-                            is_error=prev.is_error,
-                        )
+            for idx, prev_idx in dup_map.items():
+                prev = results[prev_idx]
+                if prev is not None:
+                    c = tool_calls[idx]
+                    results[idx] = ToolResult(
+                        tool_call_id=c.id,
+                        name=c.name,
+                        content=prev.content,
+                        is_error=prev.is_error,
+                    )
 
         return [r for r in results if r is not None]

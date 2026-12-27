@@ -6,6 +6,7 @@ from devagent.providers.config import ModelConfig
 from devagent.providers.litellm_adapter import LiteLLMAdapter
 
 
+@pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY not set")
 async def test_live_anthropic_health() -> None:
     adapter = LiteLLMAdapter(
@@ -20,6 +21,7 @@ async def test_live_anthropic_health() -> None:
     assert ok, msg
 
 
+@pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set")
 async def test_live_openai_health() -> None:
     adapter = LiteLLMAdapter(
@@ -34,6 +36,7 @@ async def test_live_openai_health() -> None:
     assert ok, msg
 
 
+@pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY not set")
 async def test_live_gemini_health() -> None:
     adapter = LiteLLMAdapter(

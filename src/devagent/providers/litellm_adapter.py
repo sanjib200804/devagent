@@ -23,6 +23,7 @@ from devagent.providers.types import (
     LLMResponse,
     Message,
     ProviderCapabilities,
+    Role,
     StreamChunk,
     TokenUsage,
     ToolCall,
@@ -47,7 +48,7 @@ class BaseProvider(ABC):
     ) -> LLMResponse: ...
 
     @abstractmethod
-    async def stream(
+    def stream(
         self,
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
@@ -134,6 +135,13 @@ class LiteLLMAdapter(BaseProvider):
         prompt_t = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
         comp_t = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
         total_t = int(getattr(usage, "total_tokens", 0) or (prompt_t + comp_t)) if usage else 0
+        cached_t = 0
+        if usage is not None:
+            details = getattr(usage, "prompt_tokens_details", None)
+            if details is not None:
+                cached_t = int(getattr(details, "cached_tokens", 0) or 0)
+            if not cached_t:
+                cached_t = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
         cost = 0.0
         try:
             cost = float(litellm.completion_cost(completion_response=response) or 0.0)
@@ -143,8 +151,26 @@ class LiteLLMAdapter(BaseProvider):
             prompt_tokens=prompt_t,
             completion_tokens=comp_t,
             total_tokens=total_t,
+            cached_tokens=cached_t,
             estimated_cost_usd=cost,
         )
+
+    @staticmethod
+    def _is_retryable_error(exc: Exception) -> bool:
+        """Return True only for transient errors (rate limits, 5xx, timeouts, network drops)."""
+        non_retryable = (
+            getattr(litellm, "AuthenticationError", ()),
+            getattr(litellm, "PermissionDeniedError", ()),
+            getattr(litellm, "BadRequestError", ()),
+            getattr(litellm, "NotFoundError", ()),
+            getattr(litellm, "ContextWindowExceededError", ()),
+            getattr(litellm, "InvalidRequestError", ()),
+        )
+        non_retryable_types = tuple(t for t in non_retryable if isinstance(t, type))
+        if non_retryable_types and isinstance(exc, non_retryable_types):
+            return False
+        status = getattr(exc, "status_code", None)
+        return not (isinstance(status, int) and 400 <= status < 500 and status != 429)
 
     async def complete(
         self,
@@ -168,6 +194,8 @@ class LiteLLMAdapter(BaseProvider):
                 )
             except Exception as exc:
                 last_err = exc
+                if not self._is_retryable_error(exc):
+                    raise RuntimeError(f"LLM completion failed (non-retryable): {exc}") from exc
                 if attempt < self.max_retries - 1:
                     await asyncio.sleep(min(2**attempt, 8))
         raise RuntimeError(f"LLM completion failed after {self.max_retries} attempts: {last_err}")
@@ -199,7 +227,21 @@ class LiteLLMAdapter(BaseProvider):
         tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamChunk]:
         kwargs = self._build_kwargs(messages, tools, stream=True)
-        resp = await litellm.acompletion(**kwargs)
+        resp: Any = None
+        last_err: Exception | None = None
+        for attempt in range(self.max_retries):
+            try:
+                resp = await litellm.acompletion(**kwargs)
+                break
+            except Exception as exc:
+                last_err = exc
+                if not self._is_retryable_error(exc):
+                    raise RuntimeError(f"LLM stream failed (non-retryable): {exc}") from exc
+                if attempt < self.max_retries - 1:
+                    await asyncio.sleep(min(2**attempt, 8))
+        if resp is None:
+            raise RuntimeError(f"LLM stream failed after {self.max_retries} attempts: {last_err}")
+
         pending_calls: dict[int, dict[str, str]] = {}
         emitted_calls = False
 
@@ -267,7 +309,7 @@ class LiteLLMAdapter(BaseProvider):
 
     async def health_check(self) -> tuple[bool, str]:
         try:
-            resp = await self.complete([Message(role="user", content="ping")])
+            resp = await self.complete([Message(role=Role.USER, content="ping")])
             return True, f"OK ({resp.model})"
         except Exception as exc:
             return False, str(exc)
@@ -301,8 +343,13 @@ class MockProvider(BaseProvider):
         tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamChunk]:
         resp = await self.complete(messages, tools)
-        if resp.content:
-            yield StreamChunk(delta_content=resp.content, finish_reason=resp.finish_reason)
+        if resp.content or resp.tool_calls or resp.usage.total_tokens:
+            yield StreamChunk(
+                delta_content=resp.content or "",
+                tool_calls=resp.tool_calls,
+                finish_reason=resp.finish_reason,
+                usage=resp.usage if resp.usage.total_tokens else None,
+            )
 
     async def health_check(self) -> tuple[bool, str]:
         return True, "OK (mock)"
@@ -327,6 +374,10 @@ class FallbackProvider(BaseProvider):
 
     @property
     def capabilities(self) -> ProviderCapabilities:
+        now = time.monotonic()
+        for idx, provider in enumerate(self.providers):
+            if self._is_available(idx, now):
+                return provider.capabilities
         return self.providers[0].capabilities
 
     def _is_available(self, idx: int, now: float) -> bool:

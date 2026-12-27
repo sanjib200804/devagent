@@ -73,6 +73,7 @@ def test_session_store_append_messages_and_wal(tmp_path: Path) -> None:
 def test_windows_docker_sandbox_hardening_flags(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("sys.platform", "win32")
     monkeypatch.setattr("shutil.which", lambda cmd: "docker.exe" if cmd == "docker" else None)
+    monkeypatch.setattr("devagent.security.os_sandbox.check_docker_daemon", lambda: True)
     monkeypatch.setenv("DEVAGENT_DOCKER_IMAGE", "python:3.12-slim")
     argv = wrap_sandboxed_command("pytest", tmp_path, sandbox_mode="workspace-write")
     assert "--read-only" in argv

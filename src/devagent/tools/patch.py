@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -76,8 +78,30 @@ class ApplyPatchTool(BaseTool):
                 is_error=True,
             )
 
-        for target, new_content in staged.items():
-            target.write_text(new_content, encoding="utf-8")
+        originals: dict[Path, bytes] = {}
+        written: list[Path] = []
+        try:
+            for target, new_content in staged.items():
+                originals[target] = target.read_bytes()
+                fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".devagent_patch_")
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+                        fh.write(new_content)
+                    os.replace(tmp_path, target)
+                    written.append(target)
+                except Exception:
+                    if tmp_path.exists():
+                        tmp_path.unlink(missing_ok=True)
+                    raise
+        except Exception as exc:
+            for prev_target in written:
+                if prev_target in originals:
+                    prev_target.write_bytes(originals[prev_target])
+            return ToolOutput(
+                content=f"Atomic patch failed and rolled back ({len(written)} file(s) reverted): {exc}",
+                is_error=True,
+            )
 
         summary = ", ".join(rel_labels[p] for p in staged)
         return ToolOutput(

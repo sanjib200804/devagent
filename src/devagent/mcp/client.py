@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -18,13 +19,16 @@ class MCPToolWrapper(BaseTool):
     """Wraps a discovered MCP tool so it participates in ToolRegistry & permissions."""
 
     permission = PermissionCategory.EXTERNAL
-    read_only = False
 
     def __init__(self, server_name: str, tool_def: dict[str, Any], client: MCPClient) -> None:
         self.name = f"mcp_{server_name}_{tool_def['name']}"
         self.description = tool_def.get("description", f"MCP tool {tool_def['name']}")
         self._raw_name = tool_def["name"]
         self._client = client
+        annotations = tool_def.get("annotations") or {}
+        self.read_only = bool(annotations.get("readOnlyHint", False))
+        if self.read_only:
+            self.permission = PermissionCategory.READ
         self.args_schema: type[BaseModel] = self._build_schema(
             f"{self.name}_Args", tool_def.get("inputSchema", {})
         )
@@ -66,6 +70,7 @@ class MCPClient:
         self._http: httpx.AsyncClient | None = None
         self._url: str | None = getattr(config, "url", None)
         self._req_id = 0
+        self._io_lock = asyncio.Lock()
 
     async def connect(self) -> None:
         if self._url:
@@ -100,10 +105,25 @@ class MCPClient:
             stderr=asyncio.subprocess.PIPE,
         )
         await self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
+        await self._notify("notifications/initialized", {})
+
+    async def _notify(self, method: str, params: dict[str, Any]) -> None:
+        """Send a JSON-RPC notification (no id, no response expected)."""
+        notif_obj = {"jsonrpc": "2.0", "method": method, "params": params}
+        if self._http and self._url:
+            with contextlib.suppress(Exception):
+                await self._http.post(self._url, json=notif_obj)
+            return
+        if not self._proc or not self._proc.stdin:
+            return
+        async with self._io_lock:
+            self._proc.stdin.write((json.dumps(notif_obj) + "\n").encode("utf-8"))
+            await self._proc.stdin.drain()
 
     async def _rpc(self, method: str, params: dict[str, Any]) -> Any:
         self._req_id += 1
-        req_obj = {"jsonrpc": "2.0", "id": self._req_id, "method": method, "params": params}
+        req_id = self._req_id
+        req_obj = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
         if self._http and self._url:
             resp = await self._http.post(
                 self._url,
@@ -120,15 +140,20 @@ class MCPClient:
         if not self._proc or not self._proc.stdin or not self._proc.stdout:
             raise RuntimeError(f"MCP server '{self.name}' is not connected.")
         payload = json.dumps(req_obj)
-        self._proc.stdin.write((payload + "\n").encode("utf-8"))
-        await self._proc.stdin.drain()
-        line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=15.0)
-        if not line:
-            raise RuntimeError(f"MCP server '{self.name}' closed stdout.")
-        data = json.loads(line.decode("utf-8"))
-        if "error" in data:
-            raise RuntimeError(f"MCP error: {data['error']}")
-        return data.get("result", {})
+        async with self._io_lock:
+            self._proc.stdin.write((payload + "\n").encode("utf-8"))
+            await self._proc.stdin.drain()
+            while True:
+                line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=15.0)
+                if not line:
+                    raise RuntimeError(f"MCP server '{self.name}' closed stdout.")
+                data = json.loads(line.decode("utf-8"))
+                # Skip server-initiated JSON-RPC notifications that have no matching id
+                if "id" not in data or data.get("id") != req_id:
+                    continue
+                if "error" in data:
+                    raise RuntimeError(f"MCP error: {data['error']}")
+                return data.get("result", {})
 
     @staticmethod
     def _parse_sse_json(body: str) -> dict[str, Any]:
@@ -165,4 +190,8 @@ class MCPClient:
             self._http = None
         if self._proc and self._proc.returncode is None:
             self._proc.terminate()
-            await self._proc.wait()
+            try:
+                await asyncio.wait_for(self._proc.wait(), timeout=5.0)
+            except TimeoutError:
+                self._proc.kill()
+                await self._proc.wait()

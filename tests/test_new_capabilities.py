@@ -78,6 +78,7 @@ def test_windows_docker_sandbox_enforced(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr("sys.platform", "win32")
     monkeypatch.setattr("shutil.which", lambda cmd: "docker.exe" if cmd == "docker" else None)
+    monkeypatch.setattr("devagent.security.os_sandbox.check_docker_daemon", lambda: True)
     argv = wrap_sandboxed_command("ls", tmp_path, sandbox_mode="read-only")
     assert argv[0] == "docker"
     assert "--network" in argv and "none" in argv
