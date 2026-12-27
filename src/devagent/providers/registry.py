@@ -52,7 +52,15 @@ def resolve_litellm_model(cfg: ModelConfig) -> str:
     """Format provider + model into LiteLLM's expected model string."""
     provider = cfg.provider.lower()
     prefix = SUPPORTED_PROVIDERS.get(provider, provider)
-    if "/" in cfg.model and provider not in ("openrouter", "together", "fireworks"):
+    if "/" in cfg.model and provider not in (
+        "openrouter",
+        "together",
+        "fireworks",
+        "openai_compatible",
+        "lm_studio",
+        "vllm",
+        "ollama",
+    ):
         return cfg.model
     return f"{prefix}/{cfg.model}"
 

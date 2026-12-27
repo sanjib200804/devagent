@@ -77,6 +77,27 @@ def test_registry_modern_context_windows() -> None:
     assert detect_capabilities(ModelConfig(provider="anthropic", model="claude-sonnet-4-20250514")).context_window == 200_000
 
 
+def test_resolve_litellm_model_prefixes_slash_ids_for_custom_providers() -> None:
+    from devagent.providers.registry import resolve_litellm_model
+
+    assert (
+        resolve_litellm_model(ModelConfig(provider="openai_compatible", model="auto/coding:free"))
+        == "openai/auto/coding:free"
+    )
+    assert (
+        resolve_litellm_model(ModelConfig(provider="vllm", model="Qwen/Qwen2.5-Coder"))
+        == "openai/Qwen/Qwen2.5-Coder"
+    )
+    assert (
+        resolve_litellm_model(ModelConfig(provider="ollama", model="hf.co/org/model"))
+        == "ollama/hf.co/org/model"
+    )
+    assert (
+        resolve_litellm_model(ModelConfig(provider="lm_studio", model="lmstudio-community/model"))
+        == "openai/lmstudio-community/model"
+    )
+
+
 @pytest.mark.asyncio
 async def test_apply_patch_rejects_python_syntax_error(tmp_path: Path) -> None:
     py_file = tmp_path / "mod.py"
