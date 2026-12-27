@@ -39,7 +39,7 @@ async def test_hook_runner_matcher_and_veto(tmp_path: Path) -> None:
         "    matcher: 'read_file'\n",
         encoding="utf-8",
     )
-    runner = HookRunner(tmp_path)
+    runner = HookRunner(tmp_path, trust_workspace=True)
     res_edit = await runner.run_event("pre_tool", payload={"file": "a.py"}, tool_name="edit_file")
     assert len(res_edit) == 1
     assert runner.is_vetoed(res_edit) is True

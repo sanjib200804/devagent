@@ -192,7 +192,7 @@ async def run_specialist(
     provider: BaseProvider,
     registry: ToolRegistry,
     ctx: ToolContext,
-    max_turns: int = 12,
+    max_turns: int = 0,
     use_worktree: bool = False,
     extra_tools: list[BaseTool] | None = None,
 ) -> AgentResult:
@@ -281,7 +281,7 @@ async def run_parallel_specialists(
     provider: BaseProvider,
     registry: ToolRegistry,
     ctx: ToolContext,
-    max_turns: int = 12,
+    max_turns: int = 0,
     use_worktree: bool = True,
 ) -> list[AgentResult]:
     """Run multiple (role_name, task) specialists concurrently via asyncio.gather."""
@@ -307,7 +307,7 @@ async def race_specialists(
     registry: ToolRegistry,
     ctx: ToolContext,
     n: int = 2,
-    max_turns: int = 12,
+    max_turns: int = 0,
     use_worktree: bool = True,
 ) -> AgentResult:
     """Run `n` specialist subagents concurrently and return the first completed non-cancelled result."""

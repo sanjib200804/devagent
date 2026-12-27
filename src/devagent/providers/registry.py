@@ -28,14 +28,21 @@ _DEFAULT_BASE_URLS: dict[str, str] = {
 }
 
 _CONTEXT_WINDOWS: dict[str, int] = {
+    "claude-4": 200_000,
+    "claude-3": 200_000,
     "claude": 200_000,
+    "gpt-5": 400_000,
+    "gpt-4.1": 1_000_000,
     "gpt-4o": 128_000,
     "gpt-4": 128_000,
-    "o1": 200_000,
+    "o4": 200_000,
     "o3": 200_000,
+    "o1": 200_000,
+    "gemini-3": 1_000_000,
+    "gemini-2.5": 1_000_000,
     "gemini-2": 1_000_000,
     "gemini-1.5": 1_000_000,
-    "deepseek": 64_000,
+    "deepseek": 128_000,
     "llama": 128_000,
     "mistral": 128_000,
 }

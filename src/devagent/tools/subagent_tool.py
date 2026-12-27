@@ -33,6 +33,9 @@ class DelegateSubagentTool(BaseTool):
         self._provider = provider
         self._registry = registry
 
+    def set_provider(self, provider: BaseProvider) -> None:
+        self._provider = provider
+
     async def run(self, args: DelegateSubagentArgs, ctx: ToolContext) -> ToolOutput:
         res = await run_specialist(
             role_name=args.role,
@@ -41,7 +44,10 @@ class DelegateSubagentTool(BaseTool):
             registry=self._registry,
             ctx=ctx,
         )
-        return ToolOutput(content=res.final_text)
+        return ToolOutput(
+            content=res.final_text,
+            metadata={"usage": res.usage.model_dump(), "component": f"subagent:{args.role}"},
+        )
 
 
 class OrchestratedSubtask(BaseModel):
@@ -97,6 +103,9 @@ class OrchestrateTasksTool(BaseTool):
         self._provider = provider
         self._registry = registry
 
+    def set_provider(self, provider: BaseProvider) -> None:
+        self._provider = provider
+
     async def run(self, args: OrchestrateTasksArgs, ctx: ToolContext) -> ToolOutput:
         nodes = [
             SubtaskNode(
@@ -137,4 +146,8 @@ class OrchestrateTasksTool(BaseTool):
                 any_failed = True
             summary = res.output.strip().replace("\n", " ")[:400]
             lines.append(f"- [{status}] {res.id} ({res.role}, attempts={res.attempts}): {summary}")
-        return ToolOutput(content="\n".join(lines), is_error=any_failed)
+        return ToolOutput(
+            content="\n".join(lines),
+            is_error=any_failed,
+            metadata={"usage": orch.total_usage.model_dump(), "component": "orchestrator"},
+        )

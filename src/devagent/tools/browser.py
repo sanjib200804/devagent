@@ -59,7 +59,7 @@ class BrowserInspectTool(BaseTool):
     description = "Open a URL in a headless browser (requires playwright) to inspect text, console errors, and optionally save a screenshot."
     args_schema = BrowserInspectArgs
     permission = PermissionCategory.EXTERNAL
-    read_only = True
+    read_only = False
     timeout_seconds = 30.0
 
     async def run(self, args: BrowserInspectArgs, ctx: ToolContext) -> ToolOutput:

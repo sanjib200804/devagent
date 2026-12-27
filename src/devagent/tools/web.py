@@ -2,11 +2,40 @@
 
 from __future__ import annotations
 
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
 import httpx
 from pydantic import BaseModel, Field
 
 from devagent.security.permissions import PermissionCategory
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
+
+
+def _is_safe_public_url(url: str) -> tuple[bool, str]:
+    """Block non-HTTP(S) schemes and loopback/private/link-local SSRF targets."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return False, f"Blocked unsupported URL scheme: {parsed.scheme!r}"
+    host = parsed.hostname
+    if not host:
+        return False, "Invalid URL: missing hostname."
+    if host.lower() in ("localhost", "ip6-localhost"):
+        return False, f"Blocked local/loopback URL host: {host}"
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return True, ""  # Let httpx report DNS errors naturally
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            return False, f"Blocked SSRF target IP ({addr}) for host {host}."
+    return True, ""
 
 
 class FetchUrlArgs(BaseModel):
@@ -22,8 +51,17 @@ class FetchUrlTool(BaseTool):
     read_only = True
 
     async def run(self, args: FetchUrlArgs, ctx: ToolContext) -> ToolOutput:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        ok, reason = _is_safe_public_url(args.url)
+        if not ok:
+            return ToolOutput(content=reason, is_error=True)
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
             resp = await client.get(args.url)
+            if resp.is_redirect and resp.headers.get("location"):
+                next_url = str(resp.url.join(resp.headers["location"]))
+                ok_redir, reason_redir = _is_safe_public_url(next_url)
+                if not ok_redir:
+                    return ToolOutput(content=f"Redirect blocked: {reason_redir}", is_error=True)
+                resp = await client.get(next_url)
             resp.raise_for_status()
             return ToolOutput(content=resp.text[: args.max_chars])
 

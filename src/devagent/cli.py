@@ -14,11 +14,15 @@ from prompt_toolkit.key_binding import KeyBindings
 
 from devagent.engine.agent import AgentCallbacks, AgentEngine, AgentMode
 from devagent.engine.subagents import SPECIALIST_ROLES
+from devagent.engine.tracer import ExecutionTracer
+from devagent.hooks.runner import HookRunner
+from devagent.mcp.client import MCPClient
 from devagent.memory.checkpoints import CheckpointManager
 from devagent.memory.sessions import SessionStore
-from devagent.providers.config import ModelConfig, devagentConfig, load_config
-from devagent.providers.litellm_adapter import LiteLLMAdapter
+from devagent.providers.config import ModelConfig, devagentConfig, load_config, route_model_for_role
+from devagent.providers.litellm_adapter import BaseProvider, FallbackProvider, LiteLLMAdapter
 from devagent.providers.registry import SUPPORTED_PROVIDERS
+from devagent.security.os_sandbox import is_sandbox_supported, sandbox_status
 from devagent.security.permissions import PermissionManager
 from devagent.skills.loader import discover_skills
 from devagent.tools import ToolContext, build_default_registry
@@ -76,11 +80,11 @@ def _write_default_config(workspace: Path) -> Path:
 models:
   claude:
     provider: anthropic
-    model: claude-3-5-sonnet-20241022
+    model: claude-sonnet-4-20250514
     api_key: ${ANTHROPIC_API_KEY}
   gemini:
     provider: gemini
-    model: gemini-3.5-flash-lite
+    model: gemini-2.5-flash
     api_key: ${GEMINI_API_KEY}
   openai:
     provider: openai
@@ -121,7 +125,13 @@ async def _handle_slash_command(
             console.print("Usage: /model <alias>")
         else:
             _, mcfg = cfg.get_model(arg)
-            engine.provider = LiteLLMAdapter(mcfg)
+            new_provider = LiteLLMAdapter(mcfg)
+            engine.provider = new_provider
+            engine.context_mgr.max_context_tokens = new_provider.capabilities.context_window
+            for tool_name in ("delegate_subagent", "orchestrate_tasks"):
+                tool_obj = engine.registry.get(tool_name)
+                if tool_obj is not None and hasattr(tool_obj, "set_provider"):
+                    tool_obj.set_provider(new_provider)
             console.print(f"[green]Switched model to {arg} ({mcfg.provider}/{mcfg.model})[/green]")
     elif cmd == "/provider":
         console.print(f"Current provider: {engine.provider.capabilities}")
@@ -157,9 +167,10 @@ async def _handle_slash_command(
             "\n".join(f"  - {s.name}: {s.description}" for s in skills) or "No skills found."
         )
     elif cmd == "/mcp":
-        if len(parts) >= 3 and parts[1] == "add":
-            name = parts[2]
-            target = parts[3] if len(parts) > 3 else ""
+        tokens = cmd_line.strip().split()
+        if len(tokens) >= 3 and tokens[1] == "add":
+            name = tokens[2]
+            target = tokens[3] if len(tokens) > 3 else ""
             if not target:
                 console.print("[red]Usage: /mcp add <name> <url_or_command> [args...][/red]")
             else:
@@ -168,7 +179,7 @@ async def _handle_slash_command(
                 if target.startswith(("http://", "https://")):
                     cfg.mcp_servers[name] = MCPServerConfig(url=target, transport="http")
                 else:
-                    cfg.mcp_servers[name] = MCPServerConfig(command=target, args=parts[4:])
+                    cfg.mcp_servers[name] = MCPServerConfig(command=target, args=tokens[4:])
                 cfg_path = workspace / ".devagent" / "config.yaml"
                 cfg_path.parent.mkdir(parents=True, exist_ok=True)
                 raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
@@ -176,8 +187,8 @@ async def _handle_slash_command(
                 raw.setdefault("mcp_servers", {})[name] = cfg.mcp_servers[name].model_dump(exclude_none=True)
                 cfg_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
                 console.print(f"[green]Added MCP server '{name}'.[/green]")
-        elif len(parts) >= 3 and parts[1] == "remove":
-            name = parts[2]
+        elif len(tokens) >= 3 and tokens[1] == "remove":
+            name = tokens[2]
             cfg.mcp_servers.pop(name, None)
             cfg_path = workspace / ".devagent" / "config.yaml"
             if cfg_path.is_file():
@@ -231,14 +242,28 @@ async def _handle_slash_command(
             import httpx
 
             raw_url = arg.replace("github.com/", "raw.githubusercontent.com/").replace("/blob/", "/")
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.get(raw_url)
-                resp.raise_for_status()
-            skill_name = raw_url.rstrip("/").split("/")[-2] if raw_url.endswith("SKILL.md") else "custom-skill"
-            dest = workspace / ".devagent" / "skills" / skill_name / "SKILL.md"
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(resp.text, encoding="utf-8")
-            console.print(f"[green]Installed skill to {dest}[/green]")
+            if not raw_url.startswith("https://"):
+                console.print("[red]Only https:// skill URLs are allowed.[/red]")
+            else:
+                confirm = console.input(
+                    f"[yellow]Install untrusted skill from {raw_url}? [y/N]: [/yellow]"
+                ).strip().lower()
+                if confirm not in ("y", "yes"):
+                    console.print("[dim]Skill installation cancelled.[/dim]")
+                else:
+                    async with httpx.AsyncClient(timeout=15.0) as client:
+                        resp = await client.get(raw_url)
+                        resp.raise_for_status()
+                    raw_name = (
+                        raw_url.rstrip("/").split("/")[-2]
+                        if raw_url.endswith("SKILL.md")
+                        else "custom-skill"
+                    )
+                    skill_name = re.sub(r"[^A-Za-z0-9._-]", "-", raw_name).strip(".-") or "custom-skill"
+                    dest = workspace / ".devagent" / "skills" / skill_name / "SKILL.md"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(resp.text, encoding="utf-8")
+                    console.print(f"[green]Installed skill to {dest}[/green]")
     elif cmd == "/swarm":
         raw_tasks = " ".join(parts[1:]).strip()
         if not raw_tasks:
@@ -255,7 +280,7 @@ async def _handle_slash_command(
                 engine.provider,
                 engine.registry,
                 engine.ctx,
-                max_turns=40,
+                max_turns=0,
                 use_worktree=True,
             )
             for i, ((role, _), r) in enumerate(zip(task_list, results, strict=True), 1):
@@ -272,8 +297,9 @@ async def _handle_slash_command(
         if restored:
             console.print("[yellow]" + "\n".join(restored) + "[/yellow]")
         else:
-            _, out = await run_git(["checkout", "--", "."], workspace)
-            console.print(out or "[yellow]Reverted working tree changes.[/yellow]")
+            console.print(
+                "[yellow]No file checkpoints available to undo (refusing to overwrite uncommitted user edits).[/yellow]"
+            )
         if cmd == "/rewind" and len(engine.history) >= 2:
             engine.history = engine.history[:-2]
             store.save_messages(session_id, engine.history)
@@ -292,9 +318,9 @@ async def _handle_slash_command(
 
 
 _DEFAULT_MODELS: dict[str, str] = {
-    "anthropic": "claude-3-5-sonnet-20241022",
+    "anthropic": "claude-sonnet-4-20250514",
     "openai": "gpt-4o",
-    "gemini": "gemini-3.5-flash-lite",
+    "gemini": "gemini-2.5-flash",
     "deepseek": "deepseek-chat",
     "groq": "llama-3.3-70b-versatile",
     "mistral": "mistral-large-latest",
@@ -378,24 +404,68 @@ async def _run_async(
     if not cfg.models and prompt is None:
         cfg = _interactive_setup_wizard()
     alias, mcfg = cfg.get_model(model)
-    provider = LiteLLMAdapter(mcfg)
+    primary_provider = LiteLLMAdapter(mcfg)
+    fallback_chain: list[BaseProvider] = [primary_provider]
+    for fb_alias in cfg.fallback_models:
+        if fb_alias != alias and fb_alias in cfg.models:
+            fallback_chain.append(LiteLLMAdapter(cfg.models[fb_alias]))
+    provider: BaseProvider = (
+        FallbackProvider(fallback_chain) if len(fallback_chain) > 1 else primary_provider
+    )
+    fast_alias, fast_cfg = route_model_for_role(cfg, "explorer")
+    compaction_provider = LiteLLMAdapter(fast_cfg) if fast_alias != alias else provider
     registry = build_default_registry()
     registry.register(DelegateSubagentTool(provider, registry))
     registry.register(OrchestrateTasksTool(provider, registry))
+
+    mcp_clients: list[MCPClient] = []
+    if cfg.trust_workspace and cfg.mcp_servers:
+        for srv_name, srv_cfg in cfg.mcp_servers.items():
+            client = MCPClient(srv_name, srv_cfg)
+            try:
+                await client.connect()
+                await client.register_into(registry, defer_schemas=srv_cfg.defer_schemas)
+                mcp_clients.append(client)
+            except Exception as exc:
+                console.print(f"[dim]MCP '{srv_name}' unavailable: {exc}[/dim]")
+
     checkpoints = CheckpointManager()
     perms = PermissionManager(
         auto_approve_read=cfg.auto_approve_read,
         auto_approve_all=yes,
         approval_callback=None if yes else prompt_permission,
+        allow_rules=cfg.allow_rules,
+        deny_rules=cfg.deny_rules,
+        ask_rules=cfg.ask_rules,
         sandbox_mode=sandbox_mode,
     )
     ctx = ToolContext(workspace=workspace, permissions=perms)
+    hooks = HookRunner(workspace, trust_workspace=cfg.trust_workspace)
     callbacks = AgentCallbacks(
         on_text=on_text,
         on_tool_start=on_tool_start,
         on_tool_end=on_tool_end,
         on_status=on_status,
     )
+    store = SessionStore()
+
+    session_id = ""
+    if resume_id:
+        resumed_history = store.load_messages(resume_id)
+        session_id = resume_id
+    elif continue_last:
+        latest = store.get_latest_session(workspace)
+        if latest:
+            resumed_history = store.load_messages(latest.id)
+            session_id = latest.id
+        else:
+            resumed_history = []
+    else:
+        resumed_history = []
+    if not session_id:
+        session_id = store.create_session(workspace, alias)
+
+    tracer = ExecutionTracer(workspace, session_id=session_id)
     effective_max_turns = cfg.max_turns if max_turns is None else max(0, max_turns)
     engine = AgentEngine(
         provider=provider,
@@ -404,20 +474,29 @@ async def _run_async(
         max_turns=effective_max_turns,
         callbacks=callbacks,
         checkpoints=checkpoints,
+        hooks=hooks,
+        verify_on_edit=cfg.verify_on_edit,
+        max_budget_usd=cfg.max_budget_usd,
+        auto_memory=cfg.auto_memory,
+        tracer=tracer,
+        llm_compaction=cfg.llm_compaction,
+        compaction_provider=compaction_provider,
     )
-    store = SessionStore()
+    engine.history = resumed_history
+    persisted_len = len(engine.history)
 
-    session_id = ""
-    if resume_id:
-        engine.history = store.load_messages(resume_id)
-        session_id = resume_id
-    elif continue_last:
-        latest = store.get_latest_session(workspace)
-        if latest:
-            engine.history = store.load_messages(latest.id)
-            session_id = latest.id
-    if not session_id:
-        session_id = store.create_session(workspace, alias)
+    def _sync_session() -> None:
+        nonlocal persisted_len
+        if len(engine.history) >= persisted_len:
+            new_msgs = engine.history[persisted_len:]
+            if new_msgs:
+                store.append_messages(session_id, new_msgs)
+                persisted_len = len(engine.history)
+        else:
+            store.save_messages(session_id, engine.history)
+            persisted_len = len(engine.history)
+
+    await hooks.run_event("session_start", payload={"session_id": session_id})
 
     if prompt is not None:
         try:
@@ -459,20 +538,29 @@ async def _run_async(
                 )
             else:
                 console.print()
-            store.save_messages(session_id, engine.history)
+            _sync_session()
             if not print_mode and not is_json and not is_stream_json:
                 render_usage(res.usage)
             return 0 if not res.cancelled else 1
         except Exception as exc:
-            if output_format == "json":
+            if output_format in ("json", "stream-json"):
                 import json
 
-                print(json.dumps({"error": str(exc)}))
+                print(json.dumps({"type": "error", "error": str(exc)}), flush=True)
             else:
                 console.print(f"[red][ERROR][/red] {exc}")
             return 1
+        finally:
+            await hooks.run_event("session_end", payload={"session_id": session_id})
+            for client in mcp_clients:
+                await client.close()
 
     render_banner(alias, mcfg.provider, workspace)
+    if sandbox_mode != "danger-full-access" and not is_sandbox_supported():
+        console.print(
+            f"[yellow]Warning: OS sandbox unavailable ({sandbox_status()}). "
+            "Shell commands run with user permissions; approve carefully.[/yellow]"
+        )
     completer = WordCompleter(SLASH_COMMANDS, ignore_case=True)
     kb = KeyBindings()
 
@@ -528,7 +616,7 @@ async def _run_async(
         try:
             res = await engine.run(_expand_at_files(text, workspace), stream=True)
             console.print()
-            store.save_messages(session_id, engine.history)
+            _sync_session()
             render_usage(res.usage)
             if engine.mode == AgentMode.PLAN and not res.cancelled:
                 approve = console.input("\n[bold]Approve plan and execute? [y/N]: [/bold]").strip().lower()
@@ -536,7 +624,7 @@ async def _run_async(
                     engine.mode = AgentMode.EXECUTION
                     res2 = await engine.run("Execute the approved plan.", stream=True)
                     console.print()
-                    store.save_messages(session_id, engine.history)
+                    _sync_session()
                     render_usage(res2.usage)
         except KeyboardInterrupt:
             engine.cancel()
@@ -549,9 +637,13 @@ async def _run_async(
                 console.print("\n[yellow]Context limit reached — auto-compacting and retrying...[/yellow]")
                 engine.history = engine.context_mgr.compact_messages(engine.history)
                 try:
-                    res = await engine.run(_expand_at_files(text, workspace), stream=True)
+                    res = await engine.run(
+                        _expand_at_files(text, workspace),
+                        stream=True,
+                        append_user_message=False,
+                    )
                     console.print()
-                    store.save_messages(session_id, engine.history)
+                    _sync_session()
                     render_usage(res.usage)
                     continue
                 except Exception as retry_exc:
@@ -559,6 +651,9 @@ async def _run_async(
             console.print(f"\n[red][API ERROR][/red] {msg}")
             console.print("[dim]Tip: Check your API key, run /compact, or switch with /model <alias>.[/dim]")
 
+    await hooks.run_event("session_end", payload={"session_id": session_id})
+    for client in mcp_clients:
+        await client.close()
     return 0
 
 
@@ -576,7 +671,7 @@ def main(
         None, "--worktree", help="Run in an isolated git worktree branch."
     ),
     output_format: str = typer.Option(
-        "text", "--output-format", help="Output format for headless mode: text or json."
+        "text", "--output-format", help="Output format for headless mode: text, json, or stream-json."
     ),
     sandbox: str = typer.Option(
         "workspace-write",

@@ -25,7 +25,7 @@ HOOK_EVENTS = (
 class HookRunner:
     """Runs configured shell hooks on lifecycle events with optional tool matchers and veto (exit 2)."""
 
-    def __init__(self, workspace: Path, trust_workspace: bool = True) -> None:
+    def __init__(self, workspace: Path, trust_workspace: bool = False) -> None:
         self.workspace = workspace
         self.trust_workspace = trust_workspace
         self.hooks: dict[str, list[dict[str, str]]] = {e: [] for e in HOOK_EVENTS}

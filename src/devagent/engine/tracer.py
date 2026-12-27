@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from devagent.providers.types import TokenUsage
+from devagent.security.boundaries import redact_secrets
 
 
 @dataclass
@@ -77,7 +78,7 @@ class ExecutionTracer:
             **payload,
         }
         with self.trace_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, default=str) + "\n")
+            fh.write(redact_secrets(json.dumps(record, default=str)) + "\n")
 
     def log_turn_start(self, turn: int, component: str = "main") -> None:
         self._write_event("turn_start", {"turn": turn, "component": component})

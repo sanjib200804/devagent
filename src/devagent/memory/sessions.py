@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from devagent.providers.types import Message, Role, ToolCall
+from devagent.security.boundaries import redact_secrets
 
 
 @dataclass
@@ -98,7 +99,7 @@ class SessionStore:
                 (
                     session_id,
                     m.role.value,
-                    m.content,
+                    redact_secrets(m.content) if m.content else m.content,
                     json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None,
                     m.tool_call_id,
                     m.name,
@@ -123,7 +124,7 @@ class SessionStore:
             (
                 session_id,
                 m.role.value,
-                m.content,
+                redact_secrets(m.content) if m.content else m.content,
                 json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None,
                 m.tool_call_id,
                 m.name,

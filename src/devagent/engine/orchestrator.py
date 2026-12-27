@@ -165,15 +165,37 @@ class Orchestrator:
             dfs(n.id)
 
     @staticmethod
+    def _transitive_deps(nodes: list[SubtaskNode]) -> dict[str, set[str]]:
+        by_id = {n.id: n for n in nodes}
+        cache: dict[str, set[str]] = {}
+
+        def _collect(nid: str) -> set[str]:
+            if nid in cache:
+                return cache[nid]
+            deps: set[str] = set()
+            node = by_id.get(nid)
+            if node is not None:
+                for d in node.depends_on:
+                    deps.add(d)
+                    deps.update(_collect(d))
+            cache[nid] = deps
+            return deps
+
+        for n in nodes:
+            _collect(n.id)
+        return cache
+
+    @staticmethod
     def check_file_conflicts(nodes: list[SubtaskNode]) -> None:
-        """Reject overlapping owned_files between tasks that do not depend on each other."""
+        """Reject overlapping owned_files between tasks that are not ordered by (transitive) dependency."""
+        ancestors = Orchestrator._transitive_deps(nodes)
         for i, a in enumerate(nodes):
             if not a.owned_files:
                 continue
             for b in nodes[i + 1 :]:
                 if not b.owned_files:
                     continue
-                if b.id in a.depends_on or a.id in b.depends_on:
+                if b.id in ancestors.get(a.id, set()) or a.id in ancestors.get(b.id, set()):
                     continue
                 overlaps = sorted(
                     {

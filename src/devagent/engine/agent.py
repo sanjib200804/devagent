@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from devagent.context.manager import ContextManager, discover_project_instructions
+from devagent.context.manager import ContextManager, discover_project_instructions, estimate_tokens
 from devagent.engine.scheduler import ToolScheduler
 from devagent.engine.tracer import ExecutionTracer
 from devagent.hooks.runner import HookRunner
@@ -67,7 +67,7 @@ class AgentEngine:
         provider: BaseProvider,
         registry: ToolRegistry,
         ctx: ToolContext,
-        max_turns: int = 100,
+        max_turns: int = 0,
         callbacks: AgentCallbacks | None = None,
         checkpoints: CheckpointManager | None = None,
         hooks: HookRunner | None = None,
@@ -77,6 +77,7 @@ class AgentEngine:
         dynamic_tools: bool = True,
         tracer: ExecutionTracer | None = None,
         llm_compaction: bool = False,
+        compaction_provider: BaseProvider | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -91,6 +92,7 @@ class AgentEngine:
         self.dynamic_tools = dynamic_tools
         self.tracer = tracer
         self.llm_compaction = llm_compaction
+        self.compaction_provider = compaction_provider
         self.scheduler = ToolScheduler(registry)
         self.context_mgr = ContextManager(
             max_context_tokens=provider.capabilities.context_window,
@@ -134,23 +136,37 @@ class AgentEngine:
         )
         return f"{base}\n\n{instructions}" if instructions else base
 
-    async def run(self, user_prompt: str, stream: bool = False) -> AgentResult:
+    async def run(
+        self,
+        user_prompt: str,
+        stream: bool = False,
+        append_user_message: bool = True,
+    ) -> AgentResult:
         self._cancel_event.clear()
         if not self.history or self.history[0].role != Role.SYSTEM:
             self.history.insert(0, Message(role=Role.SYSTEM, content=self._build_system_prompt()))
         else:
             self.history[0] = Message(role=Role.SYSTEM, content=self._build_system_prompt())
 
-        self.history.append(Message(role=Role.USER, content=user_prompt))
-        await self.hooks.run_event("user_prompt_submit", payload={"prompt": user_prompt[:500]})
+        if append_user_message:
+            self.history.append(Message(role=Role.USER, content=user_prompt))
+            await self.hooks.run_event("user_prompt_submit", payload={"prompt": user_prompt[:500]})
 
-        tools_schema = (
-            self.registry.to_openai_tools(
-                allowed_names=select_tools_for_prompt(user_prompt, self.registry)
-            )
-            if self.dynamic_tools
-            else self.registry.to_openai_tools()
-        )
+        if self.dynamic_tools:
+            allowed_names = select_tools_for_prompt(user_prompt, self.registry)
+            if self.mode == AgentMode.PLAN:
+                allowed_names = {
+                    name
+                    for name in allowed_names
+                    if (tool := self.registry.get(name)) is not None and tool.read_only
+                }
+            tools_schema = self.registry.to_openai_tools(allowed_names=allowed_names)
+        elif self.mode == AgentMode.PLAN:
+            ro_names = {t.name for t in self.registry.list_tools() if t.read_only}
+            tools_schema = self.registry.to_openai_tools(allowed_names=ro_names)
+        else:
+            tools_schema = self.registry.to_openai_tools()
+        tool_schema_tokens = estimate_tokens(json.dumps(tools_schema)) if tools_schema else 0
         recent_signatures: list[str] = []
         edited_any = False
         verified_after_edit = False
@@ -178,15 +194,13 @@ class AgentEngine:
                 )
 
             budget_tokens = int(self.context_mgr.max_context_tokens * 0.80)
-            if self.context_mgr.total_tokens(self.history) > budget_tokens:
+            if self.context_mgr.total_tokens(self.history, tool_schema_tokens=tool_schema_tokens) > budget_tokens:
                 if self.llm_compaction:
                     self.history = await self.context_mgr.compact_messages_async(
-                        self.history, provider=self.provider
+                        self.history, provider=self.compaction_provider or self.provider
                     )
                 else:
                     self.history = self.context_mgr.compact_messages(self.history)
-            else:
-                self.history = self.context_mgr.deduplicate_tool_outputs(self.history)
             if self.tracer:
                 self.tracer.log_turn_start(turn)
             if self.callbacks.on_status:
@@ -217,6 +231,7 @@ class AgentEngine:
                     tool_calls=tool_calls,
                     finish_reason=finish_reason,
                     usage=stream_usage,
+                    model=str(getattr(self.provider, "_model_id", "") or ""),
                 )
             else:
                 resp = await self.provider.complete(self.history, tools=tools_schema)
@@ -266,20 +281,29 @@ class AgentEngine:
                     usage=self.total_usage,
                 )
 
-            # Loop detection: always emit matching Role.TOOL results so history stays valid
+            # Loop detection: catch 3 identical consecutive batches OR A->B->A->B cycles
             sig = json.dumps(
                 [(tc.name, tc.arguments) for tc in resp.tool_calls],
                 sort_keys=True,
             )
             recent_signatures.append(sig)
-            if len(recent_signatures) >= 3 and len(set(recent_signatures[-3:])) == 1:
+            is_identical_loop = (
+                len(recent_signatures) >= 3 and len(set(recent_signatures[-3:])) == 1
+            )
+            is_alternating_loop = (
+                len(recent_signatures) >= 4
+                and recent_signatures[-1] == recent_signatures[-3]
+                and recent_signatures[-2] == recent_signatures[-4]
+                and recent_signatures[-1] != recent_signatures[-2]
+            )
+            if is_identical_loop or is_alternating_loop:
                 for tc in resp.tool_calls:
                     self.history.append(
                         Message(
                             role=Role.TOOL,
                             tool_call_id=tc.id,
                             name=tc.name,
-                            content="Loop detected: repeated identical tool call blocked. "
+                            content="Loop detected: repeated identical or cycling tool call blocked. "
                             "Try a different approach or summarize what is blocking you.",
                         )
                     )
@@ -322,6 +346,14 @@ class AgentEngine:
             for tc in resp.tool_calls:
                 if self.callbacks.on_tool_start:
                     self.callbacks.on_tool_start(tc)
+                if self.mode == AgentMode.PLAN:
+                    tool_obj = self.registry.get(tc.name)
+                    if tool_obj is None or not tool_obj.read_only:
+                        vetoed_messages[tc.id] = (
+                            f"Blocked in PLAN mode: '{tc.name}' is mutating. "
+                            "Switch to /execute mode to modify files or run commands."
+                        )
+                        continue
                 if self.hooks.hooks.get("pre_tool"):
                     pre_res = await self.hooks.run_event(
                         "pre_tool",
@@ -387,6 +419,18 @@ class AgentEngine:
                     )
                     continue
                 res = exec_by_id[tc.id]
+                # Roll up subagent/orchestrator token & cost usage into parent budget/tracer
+                sub_usage_raw = res.metadata.get("usage") if res.metadata else None
+                if isinstance(sub_usage_raw, dict):
+                    sub_usage = TokenUsage.model_validate(sub_usage_raw)
+                    self.total_usage.prompt_tokens += sub_usage.prompt_tokens
+                    self.total_usage.completion_tokens += sub_usage.completion_tokens
+                    self.total_usage.total_tokens += sub_usage.total_tokens
+                    self.total_usage.cached_tokens += sub_usage.cached_tokens
+                    self.total_usage.estimated_cost_usd += sub_usage.estimated_cost_usd
+                    if self.tracer:
+                        comp = str(res.metadata.get("component", f"tool:{res.name}"))
+                        self.tracer.costs.record(comp, sub_usage)
                 if self.tracer:
                     self.tracer.log_tool_call(
                         res.name,

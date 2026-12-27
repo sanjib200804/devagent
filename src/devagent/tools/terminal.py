@@ -96,14 +96,24 @@ class ExecutePythonTool(BaseTool):
     read_only = False
 
     async def run(self, args: PythonArgs, ctx: ToolContext) -> ToolOutput:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            args.code,
-            cwd=str(ctx.workspace),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
+        if ctx.permissions.sandbox_mode != "danger-full-access" and is_sandbox_supported():
+            py_cmd = f'"{sys.executable}" -c {subprocess.list2cmdline([args.code])}'
+            argv = wrap_sandboxed_command(py_cmd, ctx.workspace, sandbox_mode=ctx.permissions.sandbox_mode)
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(ctx.workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+        else:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                args.code,
+                cwd=str(ctx.workspace),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
         try:
             stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
         except TimeoutError:
@@ -189,14 +199,26 @@ class StartBackgroundProcessTool(BaseTool):
         ok, reason = validate_command(args.command)
         if not ok:
             return ToolOutput(content=reason, is_error=True)
-        proc = subprocess.Popen(
-            args.command,
-            shell=True,
-            cwd=str(ctx.workspace),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
+        if ctx.permissions.sandbox_mode != "danger-full-access" and is_sandbox_supported():
+            argv = wrap_sandboxed_command(
+                args.command, ctx.workspace, sandbox_mode=ctx.permissions.sandbox_mode
+            )
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(ctx.workspace),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        else:
+            proc = subprocess.Popen(
+                args.command,
+                shell=True,
+                cwd=str(ctx.workspace),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
         ctx.processes[proc.pid] = proc
         return ToolOutput(content=f"Started background process PID={proc.pid} ({args.command})")
 

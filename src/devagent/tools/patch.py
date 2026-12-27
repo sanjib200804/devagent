@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from devagent.security.boundaries import SecurityError, resolve_workspace_path
 from devagent.security.permissions import PermissionCategory
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
+from devagent.tools.file_edit import verify_python_syntax
 
 
 class PatchHunk(BaseModel):
@@ -71,6 +72,11 @@ class ApplyPatchTool(BaseTool):
                 )
                 continue
             staged[target] = content.replace(hunk.old_text, hunk.new_text, 1)
+
+        for target, new_content in staged.items():
+            syntax_err = verify_python_syntax(target, new_content)
+            if syntax_err:
+                errors.append(f"({rel_labels[target]}): {syntax_err}")
 
         if errors:
             return ToolOutput(

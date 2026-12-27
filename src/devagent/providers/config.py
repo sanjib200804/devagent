@@ -51,6 +51,29 @@ class MCPServerConfig(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     url: str | None = None
     transport: str = "stdio"
+    headers: dict[str, str] = Field(default_factory=dict)
+    auth_token: str | None = None
+    oauth_token_url: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None
+    defer_schemas: bool = False
+
+    @field_validator("auth_token", "oauth_client_secret", "oauth_client_id", "oauth_token_url", mode="before")
+    @classmethod
+    def _expand_mcp_env(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return expand_env_vars(v)
+        return v
+
+    @field_validator("headers", "env", mode="before")
+    @classmethod
+    def _expand_mcp_map_env(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            return {
+                str(k): (expand_env_vars(val) or "") if isinstance(val, str) else str(val)
+                for k, val in v.items()
+            }
+        return v
 
 
 class devagentConfig(BaseModel):
@@ -59,8 +82,17 @@ class devagentConfig(BaseModel):
     default_model: str | None = None
     models: dict[str, ModelConfig] = Field(default_factory=dict)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
-    max_turns: int = Field(default=100, ge=0)
+    max_turns: int = Field(default=0, ge=0)
     auto_approve_read: bool = True
+    verify_on_edit: bool = False
+    max_budget_usd: float | None = Field(default=None, gt=0.0)
+    auto_memory: bool = False
+    llm_compaction: bool = False
+    trust_workspace: bool = False
+    fallback_models: list[str] = Field(default_factory=list)
+    allow_rules: list[str] = Field(default_factory=list)
+    deny_rules: list[str] = Field(default_factory=list)
+    ask_rules: list[str] = Field(default_factory=list)
 
     def get_model(self, name: str | None = None) -> tuple[str, ModelConfig]:
         """Return (alias, ModelConfig) for the requested or default model."""

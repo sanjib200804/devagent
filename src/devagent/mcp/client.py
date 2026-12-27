@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from typing import Any
 
 import httpx
@@ -103,6 +104,7 @@ class MCPClient:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, **self.config.env} if self.config.env else None,
         )
         await self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
         await self._notify("notifications/initialized", {})
@@ -176,11 +178,25 @@ class MCPClient:
     async def register_into(self, registry: ToolRegistry, defer_schemas: bool = False) -> int:
         tools = await self.list_tools()
         for t in tools:
-            tool_def = (
-                {"name": t["name"], "description": t.get("description", ""), "inputSchema": {}}
-                if defer_schemas
-                else t
-            )
+            if defer_schemas:
+                # Preserve parameter names/types while trimming verbose descriptions to save tokens
+                raw_schema = t.get("inputSchema", {}) or {}
+                slim_props = {
+                    k: {"type": v.get("type", "string")}
+                    for k, v in (raw_schema.get("properties") or {}).items()
+                    if isinstance(v, dict)
+                }
+                tool_def = {
+                    "name": t["name"],
+                    "description": (t.get("description", "") or "")[:160],
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": slim_props,
+                        "required": raw_schema.get("required", []),
+                    },
+                }
+            else:
+                tool_def = t
             registry.register(MCPToolWrapper(self.name, tool_def, self))
         return len(tools)
 

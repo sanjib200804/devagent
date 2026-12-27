@@ -128,7 +128,7 @@ async def test_hook_runner_skips_bad_regex_and_empty_tool_matcher(tmp_path: Path
         "    matcher: '^edit_file$'\n",
         encoding="utf-8",
     )
-    runner = HookRunner(tmp_path)
+    runner = HookRunner(tmp_path, trust_workspace=True)
     assert await runner.run_event("pre_tool", tool_name="") == []
     assert await runner.run_event("pre_tool", tool_name="read_file") == []
     res = await runner.run_event("pre_tool", tool_name="edit_file")
@@ -216,7 +216,10 @@ async def test_agent_engine_pre_tool_hook_veto_and_tracer(tmp_path: Path) -> Non
         ]
     )
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
-    engine = AgentEngine(provider=provider, registry=reg, ctx=ctx, tracer=tracer)
+    from devagent.hooks.runner import HookRunner
+
+    hooks = HookRunner(tmp_path, trust_workspace=True)
+    engine = AgentEngine(provider=provider, registry=reg, ctx=ctx, hooks=hooks, tracer=tracer)
     result = await engine.run("read x.py")
     assert result.final_text == "blocked handled"
     assert any("Hook vetoed read_file" in (m.content or "") for m in engine.history if m.role == Role.TOOL)

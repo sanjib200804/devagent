@@ -26,9 +26,14 @@ def _norm_path(raw: str) -> str:
     return str(PurePosixPath(raw.replace("\\", "/").lstrip("./")))
 
 
+_READ_ONLY_DELEGATE_ROLES = frozenset({"explorer", "planner", "reviewer"})
+
+
 def _extract_keys(tc: ToolCall, is_read_only: bool) -> tuple[set[str], set[str], bool]:
     """Return (read_keys, write_keys, is_barrier) for a tool call."""
     args = tc.arguments or {}
+    if tc.name == "delegate_subagent" and args.get("role") in _READ_ONLY_DELEGATE_ROLES:
+        return set(), set(), False
     if is_read_only:
         reads: set[str] = set()
         for key in ("path", "file_path", "directory"):
@@ -121,6 +126,7 @@ class ToolScheduler:
                         name=tc.name,
                         content=out.content,
                         is_error=out.is_error,
+                        metadata=dict(out.metadata),
                     )
                 except Exception as exc:
                     return ToolResult(

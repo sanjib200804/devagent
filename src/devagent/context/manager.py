@@ -5,12 +5,36 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from devagent.providers.types import Message, Role
+
+_logger = logging.getLogger(__name__)
+
+_INDEX_EXTENSIONS = frozenset(
+    {
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".go",
+        ".rs",
+        ".md",
+        ".yaml",
+        ".yml",
+        ".json",
+        ".toml",
+        ".sql",
+        ".sh",
+        ".html",
+        ".css",
+    }
+)
 
 
 @dataclass
@@ -216,11 +240,11 @@ class ContextManager:
                 preserved.append(f"- {m.role.value}: {m.content[:100].replace(chr(10), ' ')}")
 
         summary_block = "[Compacted Earlier Conversation]\n" + "\n".join(preserved[:25])
+        summary_msg = Message(role=Role.USER, content=summary_block)
+        # Keep the leading system message immutable so provider prompt caching stays warm
         if system_msgs:
-            merged_content = ((system_msgs[0].content or "") + "\n\n" + summary_block).strip()
-            merged_system = system_msgs[0].model_copy(update={"content": merged_content})
-            return [merged_system, *recent]
-        return [Message(role=Role.SYSTEM, content=summary_block), *recent]
+            return [system_msgs[0], summary_msg, *recent]
+        return [summary_msg, *recent]
 
     async def compact_messages_async(
         self,
@@ -234,11 +258,9 @@ class ContextManager:
             return compacted
         if len(compacted) == len(messages):
             return compacted
-        # Summarize the heuristic compacted block inside the leading system message
         marker = "[Compacted Earlier Conversation]"
         for idx, m in enumerate(compacted):
-            if m.role == Role.SYSTEM and m.content and marker in m.content:
-                prefix, _, block = m.content.partition(marker)
+            if m.content and m.content.startswith(marker):
                 try:
                     resp = await provider.complete(
                         [
@@ -246,14 +268,14 @@ class ContextManager:
                                 role=Role.SYSTEM,
                                 content="Summarize the following conversation history concisely, preserving all decisions, file paths, and requirements.",
                             ),
-                            Message(role=Role.USER, content=marker + block),
+                            Message(role=Role.USER, content=m.content),
                         ]
                     )
                     if resp.content:
-                        updated = f"{prefix.rstrip()}\n\n{marker}\n{resp.content.strip()}".strip()
+                        updated = f"{marker}\n{resp.content.strip()}"
                         compacted[idx] = m.model_copy(update={"content": updated})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _logger.warning("LLM compaction failed, keeping heuristic summary: %s", exc)
                 break
         return compacted
 
@@ -334,10 +356,11 @@ class IncrementalCodeIndex:
 
     def refresh(self) -> int:
         """Incrementally update changed files and prune deleted files; returns count of updated files."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         updated = 0
         seen: set[str] = set()
         try:
+            conn.execute("PRAGMA busy_timeout = 5000")
             existing = dict(conn.execute("SELECT path, mtime_ns FROM file_meta").fetchall())
             with conn:
                 for dirpath, dirnames, filenames in os.walk(self.workspace):
@@ -348,7 +371,7 @@ class IncrementalCodeIndex:
                     ]
                     for fname in filenames:
                         fp = Path(dirpath) / fname
-                        if fp.suffix not in {".py", ".ts", ".js", ".go", ".rs", ".md", ".yaml", ".json"}:
+                        if fp.suffix not in _INDEX_EXTENSIONS:
                             continue
                         rel = str(fp.relative_to(self.workspace))
                         seen.add(rel)
@@ -384,8 +407,9 @@ class IncrementalCodeIndex:
         safe_q = " OR ".join(t for t in query.split() if t.replace("_", "").isalnum())
         if not safe_q:
             return []
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         try:
+            conn.execute("PRAGMA busy_timeout = 5000")
             cur = conn.execute(
                 "SELECT path, start_line, end_line, content FROM code_fts "
                 "WHERE code_fts MATCH ? ORDER BY bm25(code_fts) LIMIT ?",
