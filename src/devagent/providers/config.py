@@ -83,7 +83,7 @@ class devagentConfig(BaseModel):
     default_model: str | None = None
     models: dict[str, ModelConfig] = Field(default_factory=dict)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
-    max_turns: int = Field(default=40, ge=0)
+    max_turns: int = Field(default=0, ge=0)
     auto_approve_read: bool = True
     auto_approve_safe_commands: bool = True
     verify_on_edit: bool = True
@@ -91,7 +91,7 @@ class devagentConfig(BaseModel):
     lint_command: str | None = None
     typecheck_command: str | None = None
     max_budget_usd: float | None = Field(default=None, gt=0.0)
-    max_total_tokens: int | None = Field(default=200_000, gt=0)
+    max_total_tokens: int | None = Field(default=None, gt=0)
     auto_memory: bool = False
     llm_compaction: bool = False
     trust_workspace: bool = False

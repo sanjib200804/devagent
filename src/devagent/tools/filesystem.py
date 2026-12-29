@@ -88,6 +88,23 @@ class CreateFileTool(WriteFileTool):
         return await super().run(args, ctx)
 
 
+class CreateDirectoryArgs(BaseModel):
+    path: str = Field(min_length=1, description="Workspace-relative directory path; spaces and parentheses are literal.")
+
+
+class CreateDirectoryTool(BaseTool):
+    name = "create_directory"
+    description = "Create a directory and its parents without shell quoting. Usually unnecessary: write_file creates parent directories automatically."
+    args_schema = CreateDirectoryArgs
+    permission = PermissionCategory.WRITE
+    read_only = False
+
+    async def run(self, args: CreateDirectoryArgs, ctx: ToolContext) -> ToolOutput:
+        path = resolve_workspace_path(ctx.workspace, args.path)
+        path.mkdir(parents=True, exist_ok=True)
+        return ToolOutput(content=f"Directory ready: {args.path}")
+
+
 class EditFileArgs(BaseModel):
     path: str
     old_text: str

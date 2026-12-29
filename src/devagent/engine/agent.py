@@ -18,7 +18,8 @@ from devagent.engine.tracer import ExecutionTracer
 from devagent.hooks.runner import HookRunner
 from devagent.memory.checkpoints import CheckpointManager
 from devagent.providers.litellm_adapter import BaseProvider
-from devagent.providers.types import Message, Role, TokenUsage, ToolCall
+from devagent.providers.retry import is_retryable, reconnect_message, retry_delay
+from devagent.providers.types import LLMResponse, Message, Role, TokenUsage, ToolCall
 from devagent.tools.base import ToolContext, ToolRegistry, select_tools_for_prompt, tool_paths
 from devagent.tools.context import ReadToolOutputTool
 
@@ -48,6 +49,7 @@ class AgentCallbacks:
     on_tool_start: Callable[[ToolCall], None] | None = None
     on_tool_end: Callable[[ToolCall, str, bool], None] | None = None
     on_status: Callable[[str], None] | None = None
+    on_response_reset: Callable[[], None] | None = None
 
 
 @dataclass
@@ -69,7 +71,7 @@ class AgentEngine:
         provider: BaseProvider,
         registry: ToolRegistry,
         ctx: ToolContext,
-        max_turns: int = 40,
+        max_turns: int = 0,
         callbacks: AgentCallbacks | None = None,
         checkpoints: CheckpointManager | None = None,
         hooks: HookRunner | None = None,
@@ -113,6 +115,66 @@ class AgentEngine:
     def cancel(self) -> None:
         self._cancel_event.set()
 
+    async def _wait_for_retry(self, delay: float) -> bool:
+        """Wait for provider recovery; cancellation interrupts even a long Retry-After."""
+        if self._cancel_event.is_set():
+            return True
+        try:
+            await asyncio.wait_for(self._cancel_event.wait(), timeout=delay)
+            return True
+        except TimeoutError:
+            return False
+
+    async def _request_response(self, tools_schema: list[dict], stream: bool) -> LLMResponse | None:
+        attempt = 0
+        while not self._cancel_event.is_set():
+            usage = TokenUsage()
+            try:
+                if stream and self.provider.capabilities.supports_streaming:
+                    chunks: list[str] = []
+                    calls: list[ToolCall] = []
+                    finish_reason = None
+                    async for chunk in self.provider.stream(self.history, tools=tools_schema):
+                        if chunk.delta_content:
+                            chunks.append(chunk.delta_content)
+                            if self.callbacks.on_response_reset is not None and self.callbacks.on_text:
+                                self.callbacks.on_text(chunk.delta_content)
+                        calls.extend(chunk.tool_calls)
+                        finish_reason = chunk.finish_reason or finish_reason
+                        usage = chunk.usage or usage
+                    response = LLMResponse(content="".join(chunks) or None, tool_calls=calls,
+                                           finish_reason=finish_reason, usage=usage,
+                                           model=str(getattr(self.provider, "_model_id", "") or ""))
+                    # Consumers that cannot retract drafts receive only a successful response.
+                    if self.callbacks.on_response_reset is None and response.content and self.callbacks.on_text:
+                        self.callbacks.on_text(response.content)
+                else:
+                    response = await self.provider.complete(self.history, tools=tools_schema)
+                    if response.content and self.callbacks.on_text:
+                        self.callbacks.on_text(response.content)
+                return response
+            except asyncio.CancelledError:
+                if self.callbacks.on_response_reset:
+                    self.callbacks.on_response_reset()
+                raise
+            except Exception as exc:
+                if self.callbacks.on_response_reset:
+                    self.callbacks.on_response_reset()
+                if not is_retryable(exc):
+                    raise
+                # Count any usage the provider actually reported before the stream broke.
+                for key in TokenUsage.model_fields:
+                    setattr(self.total_usage, key, getattr(self.total_usage, key) + getattr(usage, key))
+                if self.tracer and usage.total_tokens:
+                    self.tracer.costs.record("interrupted_request", usage)
+                attempt += 1
+                delay = retry_delay(exc, attempt)
+                if self.callbacks.on_status:
+                    self.callbacks.on_status(reconnect_message(exc, attempt, delay))
+                if await self._wait_for_retry(delay):
+                    return None
+        return None
+
     def _build_system_prompt(self) -> str:
         from devagent.tools.terminal import _shell_label
 
@@ -135,6 +197,7 @@ class AgentEngine:
             shell_note = (
                 f"Host shell is {shell_desc} (executed directly — do NOT wrap in 'powershell -Command'). "
                 "Use PowerShell syntax: ';' to chain commands (NOT '&&' or '||' on 5.1); "
+                "Quote shell paths containing spaces or parentheses with single quotes. "
                 "do NOT run POSIX commands like which, ls -la, head, tail, cat, grep, or find /."
             )
         else:
@@ -145,6 +208,9 @@ class AgentEngine:
             f"{mode_note}\n{shell_note}\n"
             "Use relative workspace paths. Tool hierarchy: use file/search/edit tools for code; "
             "use shell tools for builds, installs and verification. Read targeted line ranges.\n"
+            "List source files with list_directory(path='src'), not ls/dir/Get-ChildItem. "
+            "Create components with write_file(path='src/components/Name.jsx', content=...); it creates parents. "
+            "Use create_directory only for empty folders; there is no mkdir tool.\n"
             "Batch independent calls. Use todo_write for multi-step tasks. Work as one agent; "
             "delegate only independent investigations when necessary or explicitly requested.\n"
             "Inspect actual errors before retrying; never repeat failing calls unchanged. "
@@ -161,6 +227,7 @@ class AgentEngine:
         append_user_message: bool = True,
     ) -> AgentResult:
         self._cancel_event.clear()
+        self.ctx.failed_commands.clear()
         if not self.shared_checkpoint or self.ctx.checkpoint is None:
             self.ctx.checkpoint = self.checkpoints.begin_turn()
             self.ctx.checkpoint.history_len = len(self.history)
@@ -197,9 +264,9 @@ class AgentEngine:
         consecutive_cmd_failures = 0
         edited_any = False
         verified_after_edit = False
-        verification_failures = 0
         total_tool_calls = 0
         pending_errors: dict[str, str] = {}
+        continuation_parts: list[str] = []
 
         turn_iter = itertools.count(1) if self.max_turns == 0 else range(1, self.max_turns + 1)
         for turn in turn_iter:
@@ -259,35 +326,10 @@ class AgentEngine:
                 self.callbacks.on_status(f"{label} — thinking...")
 
             t_llm = time.monotonic()
-            if stream and self.provider.capabilities.supports_streaming:
-                chunks: list[str] = []
-                tool_calls: list[ToolCall] = []
-                finish_reason: str | None = None
-                stream_usage = TokenUsage()
-                async for chunk in self.provider.stream(self.history, tools=tools_schema):
-                    if chunk.delta_content:
-                        chunks.append(chunk.delta_content)
-                        if self.callbacks.on_text:
-                            self.callbacks.on_text(chunk.delta_content)
-                    if chunk.tool_calls:
-                        tool_calls.extend(chunk.tool_calls)
-                    if chunk.finish_reason:
-                        finish_reason = chunk.finish_reason
-                    if chunk.usage:
-                        stream_usage = chunk.usage
-                from devagent.providers.types import LLMResponse
-
-                resp = LLMResponse(
-                    content="".join(chunks) or None,
-                    tool_calls=tool_calls,
-                    finish_reason=finish_reason,
-                    usage=stream_usage,
-                    model=str(getattr(self.provider, "_model_id", "") or ""),
-                )
-            else:
-                resp = await self.provider.complete(self.history, tools=tools_schema)
-                if resp.content and self.callbacks.on_text:
-                    self.callbacks.on_text(resp.content)
+            resp = await self._request_response(tools_schema, stream)
+            if resp is None:
+                return AgentResult(final_text="Cancelled by user.", turns=turn - 1,
+                                   usage=self.total_usage, cancelled=True, status="cancelled")
 
             llm_latency_ms = (time.monotonic() - t_llm) * 1000
             self.total_usage.prompt_tokens += resp.usage.prompt_tokens
@@ -311,10 +353,17 @@ class AgentEngine:
             )
             self.history.append(assistant_msg)
 
+            if resp.finish_reason == "length":
+                if not resp.tool_calls and resp.content:
+                    continuation_parts.append(resp.content)
+                for call in resp.tool_calls:
+                    self.history.append(Message(role=Role.TOOL, tool_call_id=call.id, name=call.name,
+                                                content="Not executed: response was truncated. Retry with a complete, smaller tool call."))
+                self.history.append(Message(role=Role.USER, content="Continue the unfinished response from where it stopped; do not repeat previous text. Split large file edits into smaller complete tool calls."))
+                continue
+            if resp.tool_calls:
+                continuation_parts.clear()
             if not resp.tool_calls:
-                if resp.finish_reason == "length":
-                    return AgentResult(final_text="Response token limit reached before completion.", turns=turn,
-                                       usage=self.total_usage, status="limit_reached")
                 if self.verify_on_edit and edited_any and not verified_after_edit and self.registry.get("execute_tests"):
                     verification_call = ToolCall(id=f"auto_verify_{turn}", name="execute_tests", arguments={})
                     if self.callbacks.on_tool_start:
@@ -331,10 +380,8 @@ class AgentEngine:
                     if verified_after_edit:
                         pending_errors.pop("execute_tests", None)
                     if test_res.is_error:
-                        verification_failures += 1
-                        if verification_failures >= 2:
-                            return AgentResult(final_text=f"Verification failed; task is incomplete.\n{test_res.content[:2000]}",
-                                               turns=turn, usage=self.total_usage, status="failed")
+                        if self.callbacks.on_status:
+                            self.callbacks.on_status("Verification failed; continuing to diagnose and repair.")
                         self.history.append(
                             Message(
                                 role=Role.USER,
@@ -346,7 +393,7 @@ class AgentEngine:
                 if self.tracer:
                     self.tracer.log_cost_summary()
                 return AgentResult(
-                    final_text=(resp.content or "") + ("\nUnresolved tool failures:\n" + "\n".join(pending_errors.values())[:2000] if pending_errors else ""),
+                    final_text="".join(continuation_parts) + (resp.content or "") + ("\nUnresolved tool failures:\n" + "\n".join(pending_errors.values())[:2000] if pending_errors else ""),
                     turns=turn,
                     usage=self.total_usage,
                     status="failed" if pending_errors else "completed",
@@ -357,7 +404,7 @@ class AgentEngine:
                 [(tc.name, tc.arguments) for tc in resp.tool_calls],
                 sort_keys=True,
             )
-            recent_signatures.append(sig)
+            recent_signatures = [*recent_signatures[-3:], sig]
             is_identical_loop = (
                 len(recent_signatures) >= 3 and len(set(recent_signatures[-3:])) == 1
             )
@@ -378,8 +425,9 @@ class AgentEngine:
                             "Try a different approach or summarize what is blocking you.",
                         )
                     )
-                return AgentResult(final_text="Stopped repeated tool calls. Try a narrower task or resolve the blocker.",
-                                   turns=turn, usage=self.total_usage, status="blocked")
+                if self.callbacks.on_status:
+                    self.callbacks.on_status("Repeated tool calls blocked; continuing with corrective feedback.")
+                continue
 
             if self._cancel_event.is_set():
                 for tc in resp.tool_calls:
@@ -479,7 +527,7 @@ class AgentEngine:
                     continue
                 res = exec_by_id[tc.id]
                 tool_obj = self.registry.get(tc.name)
-                if tool_obj is not None and not tool_obj.read_only:
+                if tool_obj is not None and not tool_obj.read_only and not res.metadata.get("retry_with"):
                     if res.is_error:
                         pending_errors[tc.name] = res.content
                     else:
@@ -492,8 +540,15 @@ class AgentEngine:
                     state.steps = res.content.splitlines()
                 if tc.name in {"execute_tests", "execute_linter", "execute_typecheck", "execute_build"}:
                     state.verification = f"{tc.name}: {'failed' if res.is_error else 'passed'}"
-                if allowed_names is not None and isinstance(res.metadata.get("load_tools"), list):
-                    for name in res.metadata["load_tools"]:
+                requested_tools = res.metadata.get("load_tools")
+                tools_to_load = list(requested_tools) if isinstance(requested_tools, list) else []
+                recovery_tool = res.metadata.get("retry_with")
+                if isinstance(recovery_tool, str):
+                    tools_to_load.append(recovery_tool)
+                if allowed_names is not None and tools_to_load:
+                    for name in tools_to_load:
+                        if not isinstance(name, str):
+                            continue
                         tool = self.registry.get(name)
                         if tool is not None and (self.mode != AgentMode.PLAN or tool.read_only):
                             allowed_names.add(name)

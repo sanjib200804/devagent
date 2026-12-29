@@ -212,7 +212,8 @@ async def test_alternating_loop_detection(tmp_path: Path) -> None:
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
     engine = AgentEngine(provider=provider, registry=registry, ctx=ctx)
     res = await engine.run("do something")
-    assert res.status == "blocked"
+    assert res.status == "completed"
+    assert res.final_text == "Stopped cycling."
     assert any("Loop detected" in (m.content or "") for m in engine.history if m.role == Role.TOOL)
 
 

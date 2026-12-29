@@ -4,6 +4,7 @@ from devagent.tools.base import BaseTool, DiscoverToolsTool, ToolContext, ToolOu
 from devagent.tools.browser import BrowserInspectTool
 from devagent.tools.context import SearchCodeTool
 from devagent.tools.filesystem import (
+    CreateDirectoryTool,
     CreateFileTool,
     DeleteFileTool,
     EditFileLinesTool,
@@ -62,6 +63,7 @@ def build_default_registry() -> ToolRegistry:
         SearchCodeTool,
         WriteFileTool,
         CreateFileTool,
+        CreateDirectoryTool,
         EditFileTool,
         EditFileLinesTool,
         DeleteFileTool,

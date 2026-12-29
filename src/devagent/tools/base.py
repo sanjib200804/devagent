@@ -28,17 +28,19 @@ class ToolContext:
     process_logs: dict[int, Path] = field(default_factory=dict)
     checkpoint: TurnCheckpoint | None = None
     owned_files: tuple[str, ...] | None = None
-    max_turns: int = 40
+    max_turns: int = 0
     max_budget_usd: float | None = None
     test_command: str | None = None
     lint_command: str | None = None
     typecheck_command: str | None = None
     max_total_tokens: int | None = None
+    failed_commands: dict[tuple[str, float], ToolOutput] = field(default_factory=dict)
 
 
 FILE_EDIT_TOOLS = frozenset({"write_file", "create_file", "edit_file", "edit_file_lines",
                              "apply_patch", "move_file", "delete_file", "git_restore"})
-LOCAL_PATH_TOOLS = FILE_EDIT_TOOLS | {"read_file", "list_directory", "search_files", "search_content",
+WORKSPACE_WRITE_TOOLS = FILE_EDIT_TOOLS | {"create_directory"}
+LOCAL_PATH_TOOLS = WORKSPACE_WRITE_TOOLS | {"read_file", "list_directory", "search_files", "search_content",
                                      "get_file_metadata", "inspect_imports", "inspect_symbols", "lsp_diagnostics", "browser_inspect"}
 
 
@@ -77,11 +79,15 @@ class BaseTool(ABC):
     description: str
     args_schema: type[BaseModel]
     permission: PermissionCategory = PermissionCategory.READ
-    timeout_seconds: float = 60.0
+    timeout_seconds: float | None = 60.0
     read_only: bool = True
 
     @abstractmethod
     async def run(self, args: Any, ctx: ToolContext) -> ToolOutput: ...
+
+    def preflight(self, args: Any, ctx: ToolContext) -> ToolOutput | None:
+        """Reject invalid operations without side effects or permission prompts."""
+        return None
 
     def to_openai_schema(self) -> dict[str, Any]:
         schema = self.args_schema.model_json_schema()
@@ -119,17 +125,35 @@ class ToolRegistry:
     async def execute(self, name: str, raw_args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         tool = self._tools.get(name)
         if tool is None:
-            return ToolOutput(content=f"Unknown tool: {name}", is_error=True)
+            directory_alias = name in {"mkdir", "make_directory", "create_folder"}
+            hint = ("Use create_directory(path=...) to create a folder. write_file creates parent directories automatically."
+                    if directory_alias else "Call discover_tools to find the correct registered tool; do not invent tool names.")
+            return ToolOutput(content=f"Unknown tool: {name}. {hint}", is_error=True,
+                              metadata={"retry_with": "create_directory" if directory_alias else "discover_tools"})
 
         try:
             validated = tool.args_schema.model_validate(raw_args)
         except ValidationError as exc:
             return ToolOutput(content=f"Invalid arguments for {name}: {exc}", is_error=True)
 
+        rejected = tool.preflight(validated, ctx)
+        if rejected is not None:
+            rejected.content = redact_secrets(rejected.content)
+            return rejected
+        command_key = None
+        if name == "execute_command":
+            command_args = validated.model_dump()
+            command_key = (str(command_args["command"]).strip(), float(command_args["timeout"]))
+            if command_key in ctx.failed_commands:
+                previous = ctx.failed_commands[command_key]
+                return ToolOutput(content="Not rerun: this command already failed without intervening file changes. "
+                                  "Fix the cause or use a different tool instead of repeating it.\n" + previous.content,
+                                  is_error=True, metadata={"repeat_blocked": True})
+
         paths = tool_paths(validated.model_dump())
         try:
             if (ctx.owned_files is not None and not tool.read_only
-                    and (name not in FILE_EDIT_TOOLS or not paths or not all(owns_path(ctx, p) for p in paths))):
+                    and (name not in WORKSPACE_WRITE_TOOLS or not paths or not all(owns_path(ctx, p) for p in paths))):
                 return ToolOutput(content="Blocked: tool writes outside this worker's owned_files. Run verification in the parent agent.", is_error=True)
         except (ValueError, PermissionError) as exc:
             return ToolOutput(content=str(exc), is_error=True)
@@ -180,6 +204,13 @@ class ToolRegistry:
                 timeout=tool.timeout_seconds,
             )
             result.content = redact_secrets(result.content)
+            if command_key is not None:
+                if result.is_error:
+                    ctx.failed_commands[command_key] = result.model_copy(update={"content": result.content[:4000]}, deep=True)
+                else:
+                    ctx.failed_commands.pop(command_key, None)
+            if not tool.read_only and not result.is_error:
+                ctx.failed_commands.clear()
             return result
         except TimeoutError:
             return ToolOutput(
@@ -204,6 +235,7 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "edit_file",
         "apply_patch",
         "list_directory",
+        "create_directory",
         "search_files",
         "search_content",
         "execute_command",

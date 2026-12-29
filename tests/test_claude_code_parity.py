@@ -78,7 +78,7 @@ async def test_permission_prefix_rule_and_denial_feedback(tmp_path: Path) -> Non
 
     reg = build_default_registry()
     ctx = ToolContext(workspace=tmp_path, permissions=pm)
-    res = await reg.execute("execute_command", {"command": "dir"}, ctx)
+    res = await reg.execute("execute_command", {"command": "npm run build"}, ctx)
     assert res.is_error
     assert "Use write_file instead of shell." in res.content
 

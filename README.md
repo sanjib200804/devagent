@@ -19,7 +19,7 @@
 
 For setup, permission boundaries, lower-token settings, verification commands and recovery limitations, read the [daily coding guide](docs/DAILY_USE.md).
 
-Daily defaults use one agent, at most 40 turns per request, a 200,000-token process budget, and verification after edits. Targeted indexed search, bounded file reads, on-demand tools and retrievable tool output reduce repeated context. Project provider settings, hooks and MCP servers require `--trust-workspace`; a repository cannot grant itself trust or approval rules.
+Daily defaults use one agent with no local turn, total-token, or spending cap, plus verification after edits. Temporary API failures reconnect with backoff and a visible status; provider quota and configuration errors remain actionable failures. Targeted indexed search, bounded file reads, on-demand tools and retrievable tool output reduce repeated context. Project provider settings, hooks and MCP servers require `--trust-workspace`; a repository cannot grant itself trust or approval rules.
 
 - **Engine & Orchestration**: Multi-turn `AgentEngine` (Plan/Execution modes, loop detection), `ToolScheduler` (concurrent read-only batching + sequential writes), event-driven DAG `Orchestrator` with normalized/glob file-ownership conflict detection, failure propagation (`skip_dependents`/`continue`/`abort`), retry error feedback, and scoped `MessageBoard` tools (`post_message`, `read_messages`).
 - **Context & Memory**: `ContextManager` with call-arg/hash-based `read_file` deduplication, tool-aware token estimation, LLM-backed `compact_messages_async()`, persistent incremental SQLite FTS5 `IncrementalCodeIndex`, WAL-mode SQLite `SessionStore` (incremental `append_messages()`), `ProjectMemory`, and `CheckpointManager`.

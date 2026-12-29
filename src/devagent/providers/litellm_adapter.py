@@ -61,7 +61,8 @@ class BaseProvider(ABC):
 class LiteLLMAdapter(BaseProvider):
     """Unified adapter powered by LiteLLM."""
 
-    def __init__(self, config: ModelConfig, max_retries: int = 3) -> None:
+    def __init__(self, config: ModelConfig, max_retries: int = 1) -> None:
+        # The engine owns ongoing reconnects; failover must see each provider failure promptly.
         self.config = config
         self.max_retries = max_retries
         self._model_id = resolve_litellm_model(config)
@@ -85,6 +86,7 @@ class LiteLLMAdapter(BaseProvider):
             "max_tokens": self.config.max_tokens,
             "timeout": self.config.timeout,
             "stream": stream,
+            "num_retries": 0,
         }
         if stream:
             kwargs["stream_options"] = {"include_usage": True}
@@ -417,7 +419,7 @@ class FallbackProvider(BaseProvider):
                 self._record_failure(idx, now)
         if attempted == 0:
             raise RuntimeError("All providers are currently in circuit-breaker cooldown.")
-        raise RuntimeError(f"All fallback providers failed. Last error: {last_err}")
+        raise RuntimeError(f"All fallback providers failed. Last error: {last_err}") from last_err
 
     async def stream(
         self,
@@ -445,7 +447,7 @@ class FallbackProvider(BaseProvider):
                     raise
         if attempted == 0:
             raise RuntimeError("All providers are currently in circuit-breaker cooldown.")
-        raise RuntimeError(f"All fallback providers failed. Last error: {last_err}")
+        raise RuntimeError(f"All fallback providers failed. Last error: {last_err}") from last_err
 
     async def health_check(self) -> tuple[bool, str]:
         errors: list[str] = []

@@ -531,6 +531,7 @@ async def _run_async(
         on_tool_start=terminal_ui.on_tool_start,
         on_tool_end=terminal_ui.on_tool_end,
         on_status=terminal_ui.on_status,
+        on_response_reset=terminal_ui.reset_response if terminal_ui.can_retract_response else None,
     )
     store = SessionStore()
 
@@ -594,11 +595,13 @@ async def _run_async(
             is_json = output_format == "json"
             is_stream_json = output_format == "stream-json"
             if is_json:
-                engine.callbacks = AgentCallbacks()
+                engine.callbacks = AgentCallbacks(on_status=terminal_ui.on_status)
             if is_stream_json:
                 import json
 
                 engine.callbacks = AgentCallbacks(
+                    on_status=lambda message: print(json.dumps({"type": "status", "message": message}), flush=True),
+                    on_response_reset=lambda: print(json.dumps({"type": "response_reset"}), flush=True),
                     on_text=lambda t: print(json.dumps({"type": "text", "text": t}), flush=True),
                     on_tool_start=lambda tc: print(
                         json.dumps({"type": "tool_start", "name": tc.name}), flush=True
@@ -640,6 +643,7 @@ async def _run_async(
                 terminal_ui.finish_task(res.final_text, res.status, res.usage)
             return 0 if not res.cancelled and res.status == "completed" else 1
         except Exception as exc:
+            _sync_session()
             if output_format in ("json", "stream-json"):
                 import json
 
@@ -755,9 +759,10 @@ async def _run_async(
             raise
         except Exception as exc:
             terminal_ui.finish_response()
-            msg = str(exc)
+            _sync_session()
+            msg = redact_secrets(str(exc))
             if "auth" not in msg.lower() and "api key" not in msg.lower() and (
-                "context" in msg.lower() or "token" in msg.lower()
+                "context window" in msg.lower() or "context length" in msg.lower() or "maximum context" in msg.lower()
             ):
                 console.print("\n[yellow]Context limit reached — auto-compacting and retrying...[/yellow]")
                 engine.history = engine.context_mgr.compact_messages(engine.history)
@@ -806,7 +811,7 @@ def main(
     max_turns: int | None = typer.Option(
         None,
         "--max-turns",
-        help="Override max agent turns (0 = unlimited; relies on loop detection and budget).",
+        help="Optional turn cap (0 = unlimited, the default).",
     ),
     setup: bool = typer.Option(
         False, "--setup", help="Run interactive wizard to add/update a provider, model, API key, and base URL."

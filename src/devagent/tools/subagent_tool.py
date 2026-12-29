@@ -27,7 +27,7 @@ class DelegateSubagentTool(BaseTool):
     args_schema = DelegateSubagentArgs
     permission = PermissionCategory.READ
     read_only = False
-    timeout_seconds = 180.0
+    timeout_seconds = None
 
     def __init__(self, provider: BaseProvider, registry: ToolRegistry) -> None:
         self._provider = provider
@@ -99,7 +99,7 @@ class OrchestrateTasksTool(BaseTool):
     args_schema = OrchestrateTasksArgs
     permission = PermissionCategory.WRITE
     read_only = False
-    timeout_seconds = 600.0
+    timeout_seconds = None
 
     def __init__(self, provider: BaseProvider, registry: ToolRegistry) -> None:
         self._provider = provider

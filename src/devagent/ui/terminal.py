@@ -176,6 +176,7 @@ class TerminalUI:
         self._live: Live | None = None
         self._buffer = ""
         self._last_response = ""
+        self._rendered_text = ""
         self._tools: dict[str, tuple[float, str]] = {}
         self._started = time.monotonic()
         self._tool_count = 0
@@ -183,6 +184,7 @@ class TerminalUI:
     def begin_task(self) -> None:
         self.finish_response()
         self._last_response = ""
+        self._rendered_text = ""
         self._tools.clear()
         self._started = time.monotonic()
         self._tool_count = 0
@@ -213,8 +215,7 @@ class TerminalUI:
     def on_text(self, text: str) -> None:
         self.stop_progress()
         self._buffer += text
-        if (self.interactive and response_console.is_terminal and not response_console.is_dumb_terminal
-                and not response_console.no_color):
+        if self.can_retract_response:
             if self._live is None:
                 self._live = Live(Markdown(self._buffer), console=response_console, transient=True,
                                   refresh_per_second=8, vertical_overflow="crop")
@@ -225,6 +226,20 @@ class TerminalUI:
             # Keep exact Markdown/code bytes when output is piped or redirected.
             response_console.file.write(text)
             response_console.file.flush()
+
+    @property
+    def can_retract_response(self) -> bool:
+        return bool(self.interactive and response_console.is_terminal and not response_console.is_dumb_terminal
+                    and not response_console.no_color)
+
+    def reset_response(self) -> None:
+        """Discard an interrupted live draft without committing it to the transcript."""
+        self.stop_progress()
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+        self._buffer = ""
+        self._last_response = ""
 
     def finish_response(self) -> None:
         self.stop_progress()
@@ -238,6 +253,7 @@ class TerminalUI:
         elif not self._buffer.endswith("\n"):
             response_console.print()
         self._last_response = self._buffer
+        self._rendered_text += self._buffer
         self._buffer = ""
 
     def on_tool_start(self, tc: ToolCall) -> None:
@@ -284,7 +300,7 @@ class TerminalUI:
 
     def finish_task(self, final_text: str, status: str, usage: TokenUsage) -> None:
         self.finish_response()
-        if final_text and final_text != self._last_response:
+        if final_text and not self._rendered_text.endswith(final_text):
             extra = final_text[len(self._last_response):] if self._last_response and final_text.startswith(self._last_response) else final_text
             render_markdown(extra.strip())
         render_usage(usage, status=status, elapsed=time.monotonic() - self._started, tools=self._tool_count)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -145,6 +146,40 @@ class ExecuteCommandTool(BaseTool):
     permission = PermissionCategory.EXECUTION
     read_only = False
     timeout_seconds = 305.0
+
+    def preflight(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput | None:
+        command = args.command.strip()
+        match = re.match(r"^(?:&\s*)?([A-Za-z][\w.-]*)\b", command)
+        executable = match.group(1).casefold().removesuffix(".exe") if match else ""
+        replacements = {
+            "ls": "list_directory", "dir": "list_directory", "get-childitem": "list_directory",
+            "mkdir": "create_directory", "md": "create_directory", "new-item": "create_directory",
+            "cat": "read_file", "get-content": "read_file", "head": "read_file", "tail": "read_file",
+            "grep": "search_content", "rg": "search_content", "findstr": "search_content",
+        }
+        if executable in replacements and not re.fullmatch(r"\S+\s+--(?:version|help)", command):
+            replacement = replacements[executable]
+            if executable == "new-item" and re.search(r"(?i)-ItemType\s+['\"]?File\b", command):
+                replacement = "create_file"
+            return ToolOutput(content=f"Use {replacement} instead of shell command '{executable}'. "
+                              "Pass a workspace-relative path such as 'src' or 'src/components'; "
+                              "file tools accept spaces and parentheses literally. "
+                              "write_file creates parent directories automatically. Do not retry using shell aliases.",
+                              is_error=True, metadata={"retry_with": replacement})
+        if (sys.platform == "win32" and executable in {"powershell", "pwsh"}
+                and not re.search(r"(?i)(?:^|\s)-(?:file|version)(?:\s|$)", command)):
+            return ToolOutput(content="execute_command already runs PowerShell. Do not wrap commands in another "
+                              "powershell/pwsh process. Use list_directory or create_directory for file operations; "
+                              "submit build/test commands directly, with paths containing spaces enclosed in single quotes.",
+                              is_error=True, metadata={"retry_with": "execute_command"})
+        if sys.platform == "win32" and re.search(r"[\s()]", str(ctx.workspace)):
+            unquoted = re.sub(r"'(?:[^']|'')*'|\"(?:`.|[^\"`])*\"", "", command)
+            if str(ctx.workspace).casefold() in unquoted.casefold():
+                return ToolOutput(content="Unquoted workspace path in PowerShell command. Use a quoted relative path "
+                                  "or enclose the absolute path in single quotes, escaping a literal quote as two single quotes.",
+                                  is_error=True, metadata={"retry_with": "execute_command"})
+        ok, reason = validate_command(command)
+        return None if ok else ToolOutput(content=reason, is_error=True)
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
         code, out = await _run_shell(

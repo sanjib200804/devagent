@@ -67,9 +67,9 @@ python scripts/preview_ui.py
 Add these fields beside your existing models in **user** configuration:
 
 ```yaml
-max_turns: 40
-max_total_tokens: 60000
-max_budget_usd: 1.00
+max_turns: 0
+max_total_tokens: null
+max_budget_usd: null
 verify_on_edit: true
 llm_compaction: false
 auto_memory: true
@@ -77,10 +77,27 @@ auto_approve_read: true
 auto_approve_safe_commands: true
 ```
 
-Token and cost limits are checked between requests. A running provider request can
-exceed the remaining allowance. USD amounts depend on provider cost reporting;
-token limits remain useful when pricing is unavailable. Counts apply to the current
-CLI process; resuming history does not restore earlier billing totals.
+These defaults disable local turn, cumulative-token and spending ceilings. Optional
+finite values still work if you explicitly configure them. Usage counts apply to
+the current CLI process; resuming history does not restore earlier billing totals.
+
+Temporary API rate limits (429), server failures, timeouts and connection failures
+show **Connecting / retrying** and keep retrying. The agent honors `Retry-After`;
+otherwise it uses increasing delays up to about a minute. Ctrl+C interrupts the wait.
+Exhausted account quota, invalid credentials, invalid requests and unavailable models
+surface as errors requiring action. An API outage cannot produce new text until the
+connection recovers.
+
+Interrupted streamed responses are retried before their tool calls execute. The
+interactive UI replaces the interrupted draft; piped text is buffered per response
+to avoid emitting duplicate partial code. `stream-json` emits `response_reset` and
+`status` events so clients can replace a draft and display reconnect progress.
+Per-response output limits trigger continuation rather than ending the whole task.
+Provider context-window limits still require compaction; essential context that
+cannot fit is reported clearly. Permissions and tool validation remain enforced.
+Repeated tool calls receive corrective feedback without automatically ending the
+request. Failed verification continues feeding errors back to the model until it
+passes, you cancel, or another actionable failure prevents progress.
 
 The normal path uses one agent. Optional tool schemas load when relevant or through
 `discover_tools`; parallel delegation is available when explicitly useful. Worker
@@ -89,6 +106,18 @@ file ownership can edit only those files; run project-wide verification in the p
 
 `search_code` returns indexed paths, line ranges and snippets. `read_file` returns
 200 lines by default; use `start_line`, `end_line` and `max_lines` for more.
+Common direct shell listings, file reads/searches and directory creation are rejected before
+permission prompts with guidance to use the corresponding structured tools.
+Use `list_directory(path="src")`, `create_directory(path="src/components")`, or
+write the component directly: `write_file` creates missing parent directories.
+These tools accept spaces and parentheses in paths literally.
+
+An unchanged failed `execute_command` is not reapproved or executed again during
+the same request. File edits or a successful mutating tool clear that guard; a new
+user request also permits retrying. Windows commands referencing an unquoted
+workspace path with spaces or parentheses receive quoting guidance before approval.
+These checks prevent common model mistakes; they do not provide OS-level isolation.
+
 Repeated reads are deduplicated in conversation history. Large tool results provide
 a `full_id`; use `read_tool_output` for selected lines. Retained output is bounded
 and lasts only for the current process.

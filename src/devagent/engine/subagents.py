@@ -97,6 +97,7 @@ ROLE_TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
             "read_file",
             "write_file",
             "create_file",
+            "create_directory",
             "edit_file",
             "edit_file_lines",
             "apply_patch",
@@ -121,6 +122,7 @@ ROLE_TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
         {
             "read_file",
             "write_file",
+            "create_directory",
             "edit_file",
             "edit_file_lines",
             "apply_patch",
@@ -146,6 +148,7 @@ ROLE_TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
         {
             "read_file",
             "write_file",
+            "create_directory",
             "create_file",
             "edit_file",
             "edit_file_lines",
@@ -195,7 +198,7 @@ async def run_specialist(
     provider: BaseProvider,
     registry: ToolRegistry,
     ctx: ToolContext,
-    max_turns: int = 40,
+    max_turns: int = 0,
     use_worktree: bool = False,
     extra_tools: list[BaseTool] | None = None,
 ) -> AgentResult:
@@ -220,7 +223,7 @@ async def run_specialist(
 
     worktree_dir: Path | None = None
     initial_revision = ""
-    run_ctx = replace(ctx)
+    run_ctx = replace(ctx, failed_commands={})
     if use_worktree and not read_only_only:
         wt_name = f"subagent-{uuid.uuid4().hex[:8]}"
         worktree_dir = resolve_workspace_path(ctx.workspace, f".devagent/worktrees/{wt_name}")
@@ -228,7 +231,7 @@ async def run_specialist(
         code, output = await run_git(["worktree", "add", "--detach", str(worktree_dir)], ctx.workspace)
         if code:
             raise RuntimeError(f"Could not create isolated worktree: {output}")
-        run_ctx = replace(ctx, workspace=worktree_dir, checkpoint=None)
+        run_ctx = replace(ctx, workspace=worktree_dir, checkpoint=None, failed_commands={})
         code, initial_revision = await run_git(["rev-parse", "HEAD"], worktree_dir)
         if code:
             raise RuntimeError(f"Cannot inspect worktree revision; preserved at {worktree_dir}")
@@ -266,7 +269,7 @@ async def run_parallel_specialists(
     provider: BaseProvider,
     registry: ToolRegistry,
     ctx: ToolContext,
-    max_turns: int = 40,
+    max_turns: int = 0,
     use_worktree: bool = True,
 ) -> list[AgentResult]:
     """Run multiple (role_name, task) specialists concurrently via asyncio.gather."""
@@ -292,7 +295,7 @@ async def race_specialists(
     registry: ToolRegistry,
     ctx: ToolContext,
     n: int = 2,
-    max_turns: int = 40,
+    max_turns: int = 0,
     use_worktree: bool = True,
 ) -> AgentResult:
     """Run `n` specialist subagents concurrently and return the first completed non-cancelled result."""
