@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
-from devagent.security.boundaries import validate_command
+from devagent.security.boundaries import resolve_workspace_path, validate_command
 from devagent.security.os_sandbox import is_sandbox_supported, wrap_sandboxed_command
 from devagent.security.permissions import PermissionCategory
+from devagent.security.processes import process_options, terminate_process_tree
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 
 
@@ -71,15 +75,48 @@ async def _run_shell(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=_noninteractive_env(),
+        **process_options(),
     )
     try:
         stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
-        proc.kill()
-        await proc.wait()
+        await terminate_process_tree(proc)
         return 124, f"Command timed out after {timeout}s."
+    except asyncio.CancelledError:
+        await terminate_process_tree(proc)
+        raise
     output = stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else ""
     return proc.returncode or 0, output
+
+
+def _python_command(*args: str) -> str:
+    """Quote an interpreter invocation for the shell actually used on this host."""
+    argv = [sys.executable, *args]
+    if sys.platform == "win32":
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    return shlex.join(argv)
+
+
+def default_check_command(ctx: ToolContext, kind: str) -> str:
+    configured = getattr(ctx, f"{kind}_command", None)
+    if configured:
+        return configured
+    manifest = ctx.workspace / "package.json"
+    if manifest.is_file():
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        scripts = data.get("scripts", {})
+        script = "type-check" if kind == "typecheck" and "type-check" in scripts else kind
+        if script not in scripts:
+            raise ValueError(f"No '{script}' script in package.json. Configure {kind}_command in user config.")
+        runner = "pnpm" if (ctx.workspace / "pnpm-lock.yaml").exists() else "yarn" if (ctx.workspace / "yarn.lock").exists() else "npm"
+        return f"{runner} run {script}"
+    if (ctx.workspace / "Cargo.toml").exists():
+        return {"test": "cargo test", "lint": "cargo clippy", "typecheck": "cargo check"}[kind]
+    if (ctx.workspace / "go.mod").exists():
+        return "go test ./..." if kind == "test" else "go vet ./..."
+    return {"test": _python_command("-m", "pytest", "-q"),
+            "lint": _python_command("-m", "ruff", "check", "."),
+            "typecheck": _python_command("-m", "mypy", ".")}[kind]
 
 
 class CommandArgs(BaseModel):
@@ -107,6 +144,7 @@ class ExecuteCommandTool(BaseTool):
     args_schema = CommandArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
+    timeout_seconds = 305.0
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
         code, out = await _run_shell(
@@ -134,13 +172,15 @@ class ExecutePythonTool(BaseTool):
 
     async def run(self, args: PythonArgs, ctx: ToolContext) -> ToolOutput:
         if ctx.permissions.sandbox_mode != "danger-full-access" and is_sandbox_supported():
-            py_cmd = f'"{sys.executable}" -c {subprocess.list2cmdline([args.code])}'
+            py_cmd = shlex.join([sys.executable, "-c", args.code])
             argv = wrap_sandboxed_command(py_cmd, ctx.workspace, sandbox_mode=ctx.permissions.sandbox_mode)
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(ctx.workspace),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                stdin=asyncio.subprocess.DEVNULL,
+                **process_options(),
             )
         else:
             proc = await asyncio.create_subprocess_exec(
@@ -150,13 +190,17 @@ class ExecutePythonTool(BaseTool):
                 cwd=str(ctx.workspace),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                stdin=asyncio.subprocess.DEVNULL,
+                **process_options(),
             )
         try:
             stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
         except TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await terminate_process_tree(proc)
             return ToolOutput(content="[exit_code=124]\nPython snippet timed out after 30.0s.", is_error=True)
+        except asyncio.CancelledError:
+            await terminate_process_tree(proc)
+            raise
         out = stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else ""
         code = proc.returncode or 0
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
@@ -172,9 +216,10 @@ class ExecuteTestsTool(BaseTool):
     args_schema = OptionalCmdArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
+    timeout_seconds = 125.0
 
     async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
-        cmd = args.command or f'"{sys.executable}" -m pytest -q'
+        cmd = args.command or default_check_command(ctx, "test")
         code, out = await _run_shell(
             cmd, ctx.workspace, timeout=120.0, sandbox_mode=ctx.permissions.sandbox_mode
         )
@@ -187,9 +232,10 @@ class ExecuteLinterTool(BaseTool):
     args_schema = OptionalCmdArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
+    timeout_seconds = 65.0
 
     async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
-        cmd = args.command or f'"{sys.executable}" -m ruff check .'
+        cmd = args.command or default_check_command(ctx, "lint")
         code, out = await _run_shell(
             cmd, ctx.workspace, timeout=60.0, sandbox_mode=ctx.permissions.sandbox_mode
         )
@@ -202,9 +248,10 @@ class ExecuteTypecheckTool(BaseTool):
     args_schema = OptionalCmdArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
+    timeout_seconds = 95.0
 
     async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
-        cmd = args.command or f'"{sys.executable}" -m mypy .'
+        cmd = args.command or default_check_command(ctx, "typecheck")
         code, out = await _run_shell(
             cmd, ctx.workspace, timeout=90.0, sandbox_mode=ctx.permissions.sandbox_mode
         )
@@ -217,6 +264,7 @@ class ExecuteBuildTool(BaseTool):
     args_schema = CommandArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
+    timeout_seconds = 305.0
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
         code, out = await _run_shell(
@@ -242,17 +290,22 @@ class StartBackgroundProcessTool(BaseTool):
             )
         else:
             argv = _shell_argv(args.command)
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(ctx.workspace),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=_noninteractive_env(),
-            text=True,
-        )
+        log_path = resolve_workspace_path(ctx.workspace, f".devagent/processes/{uuid.uuid4().hex[:12]}.log")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("wb") as log:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(ctx.workspace),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=_noninteractive_env(),
+                text=True,
+                **process_options(),
+            )
         ctx.processes[proc.pid] = proc
-        return ToolOutput(content=f"Started background process PID={proc.pid} ({args.command})")
+        ctx.process_logs[proc.pid] = log_path
+        return ToolOutput(content=f"Started background process PID={proc.pid} ({args.command}); log={log_path.relative_to(ctx.workspace)}")
 
 
 class PidArgs(BaseModel):
@@ -272,7 +325,13 @@ class InspectProcessTool(BaseTool):
             return ToolOutput(content=f"No tracked process with PID {args.pid}.", is_error=True)
         poll = proc.poll()
         status = "running" if poll is None else f"exited ({poll})"
-        return ToolOutput(content=f"PID {args.pid}: {status}")
+        tail = ""
+        log_path = ctx.process_logs.get(args.pid)
+        if log_path is not None and log_path.is_file():
+            with log_path.open("rb") as log:
+                log.seek(max(0, log_path.stat().st_size - 8000))
+                tail = "\nRecent output:\n" + log.read(8000).decode("utf-8", errors="replace")
+        return ToolOutput(content=f"PID {args.pid}: {status}{tail}")
 
 
 class TerminateProcessTool(BaseTool):
@@ -286,6 +345,9 @@ class TerminateProcessTool(BaseTool):
         proc = ctx.processes.get(args.pid)
         if proc is None:
             return ToolOutput(content=f"No tracked process with PID {args.pid}.", is_error=True)
+        if proc.poll() is not None:
+            ctx.processes.pop(args.pid, None)
+            return ToolOutput(content=f"PID {args.pid} already exited.")
         if sys.platform == "win32":
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
@@ -295,7 +357,10 @@ class TerminateProcessTool(BaseTool):
             )
         else:
             try:
-                os.killpg(os.getpgid(proc.pid), 15)
+                if os.getpgid(proc.pid) == proc.pid:
+                    os.killpg(proc.pid, 15)
+                else:
+                    proc.terminate()
             except OSError:
                 proc.terminate()
         ctx.processes.pop(args.pid, None)

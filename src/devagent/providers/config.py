@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
+
+from devagent.security.keyring_store import get_secret
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -19,7 +20,7 @@ def expand_env_vars(value: str | None) -> str | None:
         return None
 
     def _replace(match: re.Match[str]) -> str:
-        return os.environ.get(match.group(1), "")
+        return get_secret(match.group(1)) or ""
 
     return _ENV_PATTERN.sub(_replace, value)
 
@@ -82,11 +83,15 @@ class devagentConfig(BaseModel):
     default_model: str | None = None
     models: dict[str, ModelConfig] = Field(default_factory=dict)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
-    max_turns: int = Field(default=0, ge=0)
+    max_turns: int = Field(default=40, ge=0)
     auto_approve_read: bool = True
     auto_approve_safe_commands: bool = True
-    verify_on_edit: bool = False
+    verify_on_edit: bool = True
+    test_command: str | None = None
+    lint_command: str | None = None
+    typecheck_command: str | None = None
     max_budget_usd: float | None = Field(default=None, gt=0.0)
+    max_total_tokens: int | None = Field(default=200_000, gt=0)
     auto_memory: bool = False
     llm_compaction: bool = False
     trust_workspace: bool = False
@@ -120,7 +125,7 @@ def _load_yaml_file(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def load_config(workspace: Path | None = None) -> devagentConfig:
+def load_config(workspace: Path | None = None, *, trust_workspace: bool = False) -> devagentConfig:
     """Load config from ~/.devagent/config.yaml and <workspace>/.devagent/config.yaml."""
     user_cfg_path = Path.home() / ".devagent" / "config.yaml"
     merged: dict[str, Any] = _load_yaml_file(user_cfg_path)
@@ -128,7 +133,14 @@ def load_config(workspace: Path | None = None) -> devagentConfig:
     if workspace is not None:
         proj_cfg_path = workspace / ".devagent" / "config.yaml"
         proj_data = _load_yaml_file(proj_cfg_path)
+        # Trust and policy belong to the user, never to the repository being opened.
+        trusted = trust_workspace or merged.get("trust_workspace") is True
+        merged["trust_workspace"] = trusted
+        protected = {"trust_workspace", "allow_rules", "deny_rules", "ask_rules",
+                     "auto_approve_read", "auto_approve_safe_commands", "max_budget_usd", "max_total_tokens", "max_turns", "verify_on_edit"}
         for key, val in proj_data.items():
+            if key in protected or (not trusted and key in {"models", "mcp_servers", "default_model", "fallback_models"}):
+                continue
             if key in ("models", "mcp_servers") and isinstance(val, dict):
                 merged.setdefault(key, {})
                 merged[key].update(val)

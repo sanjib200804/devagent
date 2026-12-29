@@ -9,7 +9,9 @@ from pathlib import Path
 import typer
 import yaml
 from prompt_toolkit import PromptSession
+from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 
 from devagent.engine.agent import AgentCallbacks, AgentEngine, AgentMode
@@ -22,6 +24,7 @@ from devagent.memory.sessions import SessionStore
 from devagent.providers.config import ModelConfig, devagentConfig, load_config, route_model_for_role
 from devagent.providers.litellm_adapter import BaseProvider, FallbackProvider, LiteLLMAdapter
 from devagent.providers.registry import SUPPORTED_PROVIDERS
+from devagent.security.boundaries import redact_secrets
 from devagent.security.os_sandbox import is_sandbox_supported, sandbox_status
 from devagent.security.permissions import PermissionManager
 from devagent.skills.loader import discover_skills
@@ -29,13 +32,15 @@ from devagent.tools import ToolContext, build_default_registry
 from devagent.tools.git_tools import run_git
 from devagent.tools.subagent_tool import DelegateSubagentTool, OrchestrateTasksTool
 from devagent.ui.terminal import (
+    COMMAND_DESCRIPTIONS,
+    PROMPT_STYLE,
+    TerminalUI,
     console,
-    on_status,
-    on_text,
-    on_tool_end,
-    on_tool_start,
-    prompt_permission,
+    prompt_message,
+    prompt_toolbar,
     render_banner,
+    render_diff_preview,
+    render_help,
     render_usage,
 )
 
@@ -133,6 +138,7 @@ async def _handle_slash_command(
     session_id: str,
     workspace: Path,
     checkpoints: CheckpointManager | None = None,
+    terminal_ui: TerminalUI | None = None,
 ) -> tuple[bool, str]:
     """Handle a slash command. Returns (should_exit, current_session_id)."""
     parts = cmd_line.strip().split(maxsplit=1)
@@ -142,7 +148,7 @@ async def _handle_slash_command(
     if cmd == "/exit":
         return True, session_id
     if cmd == "/help":
-        console.print("Available commands: " + ", ".join(SLASH_COMMANDS))
+        render_help()
     elif cmd == "/init":
         p = _write_default_config(workspace)
         console.print(f"[green]Initialized config at {p}[/green]")
@@ -188,6 +194,7 @@ async def _handle_slash_command(
         else:
             _, mcfg = cfg.get_model(arg)
             _switch_active_model(engine, arg, mcfg)
+            cfg.default_model = arg
             console.print(f"[green]Switched model to {arg} ({mcfg.provider}/{mcfg.model})[/green]")
     elif cmd == "/provider":
         console.print(f"Current provider: {engine.provider.capabilities}")
@@ -210,9 +217,14 @@ async def _handle_slash_command(
             for s in store.list_sessions(10):
                 console.print(f"  {s.id} | {s.model_alias} | {s.updated_at}")
         else:
-            engine.history = store.load_messages(arg)
-            session_id = arg
-            console.print(f"[green]Resumed session {arg} ({len(engine.history)} messages).[/green]")
+            info = store.get_session(arg)
+            if info is None or Path(info.workspace).resolve() != workspace.resolve():
+                console.print("[red]Session does not exist in this workspace.[/red]")
+            else:
+                engine.history = store.load_messages(arg)
+                session_id = arg
+                engine.checkpoints = CheckpointManager()
+                console.print(f"[green]Resumed session {arg} ({len(engine.history)} messages).[/green]")
     elif cmd == "/permissions":
         console.print(engine.ctx.permissions.auto_approve)
     elif cmd == "/agents":
@@ -336,7 +348,7 @@ async def _handle_slash_command(
                 engine.provider,
                 engine.registry,
                 engine.ctx,
-                max_turns=0,
+                max_turns=cfg.max_turns,
                 use_worktree=True,
             )
             for i, ((role, _), r) in enumerate(zip(task_list, results, strict=True), 1):
@@ -347,17 +359,26 @@ async def _handle_slash_command(
                     )
     elif cmd == "/diff":
         _, out = await run_git(["diff"], workspace)
-        console.print(out or "(no diff)")
+        render_diff_preview(out)
     elif cmd in ("/undo", "/rewind"):
-        restored = checkpoints.undo_last() if checkpoints else []
+        manager = engine.checkpoints
+        history_len = manager.last_history_len()
+        try:
+            restored = manager.undo_last()
+        except RuntimeError as exc:
+            console.print(f"[red]{exc}[/red]")
+            return False, session_id
         if restored:
             console.print("[yellow]" + "\n".join(restored) + "[/yellow]")
         else:
             console.print(
                 "[yellow]No file checkpoints available to undo (refusing to overwrite uncommitted user edits).[/yellow]"
             )
-        if cmd == "/rewind" and len(engine.history) >= 2:
-            engine.history = engine.history[:-2]
+        if cmd == "/rewind":
+            if history_len is None:
+                history_len = next((i for i in range(len(engine.history) - 1, -1, -1)
+                                    if engine.history[i].role.value == "user"), len(engine.history))
+            engine.history = engine.history[:history_len]
             store.save_messages(session_id, engine.history)
             console.print("[yellow]Rewound last conversation turn.[/yellow]")
     else:
@@ -365,8 +386,13 @@ async def _handle_slash_command(
         if custom_cmd.is_file():
             template = custom_cmd.read_text(encoding="utf-8", errors="replace")
             prompt_text = f"{template}\n\n{arg}".strip() if arg else template
-            await engine.run(prompt_text, stream=True)
-            console.print()
+            if terminal_ui:
+                terminal_ui.begin_task()
+            result = await engine.run(prompt_text, stream=True)
+            if terminal_ui:
+                terminal_ui.finish_task(result.final_text, result.status, result.usage)
+            else:
+                console.print()
             store.save_messages(session_id, engine.history)
         else:
             console.print(f"[red]Unknown command: {cmd}[/red]")
@@ -432,7 +458,10 @@ def _expand_at_files(text: str, workspace: Path) -> str:
         try:
             fp = resolve_workspace_path(workspace, rel)
             if fp.is_file():
-                content = fp.read_text(encoding="utf-8", errors="replace")[:8000]
+                raw = fp.read_text(encoding="utf-8", errors="replace")
+                content = raw[:8000]
+                if len(raw) > 8000:
+                    content += "\n[Attachment truncated; use read_file for additional content.]"
                 attachments.append(f"\n\n[Attached {rel}]\n```\n{content}\n```")
         except SecurityError:
             continue
@@ -451,8 +480,9 @@ async def _run_async(
     sandbox_mode: str = "workspace-write",
     max_turns: int | None = None,
     setup: bool = False,
+    trust_workspace: bool = False,
 ) -> int:
-    cfg = load_config(workspace)
+    cfg = load_config(workspace, trust_workspace=trust_workspace)
     if setup or (not cfg.models and prompt is None):
         cfg = _interactive_setup_wizard()
     alias, mcfg = cfg.get_model(model)
@@ -482,28 +512,33 @@ async def _run_async(
                 console.print(f"[dim]MCP '{srv_name}' unavailable: {exc}[/dim]")
 
     checkpoints = CheckpointManager()
+    terminal_ui = TerminalUI(interactive=prompt is None)
     perms = PermissionManager(
         auto_approve_read=cfg.auto_approve_read,
         auto_approve_all=yes,
-        approval_callback=None if yes else prompt_permission,
+        approval_callback=None if yes else terminal_ui.permission,
         allow_rules=cfg.allow_rules,
         deny_rules=cfg.deny_rules,
         ask_rules=cfg.ask_rules,
         sandbox_mode=sandbox_mode,
         auto_approve_safe_commands=cfg.auto_approve_safe_commands,
     )
-    ctx = ToolContext(workspace=workspace, permissions=perms)
+    ctx = ToolContext(workspace=workspace, permissions=perms, test_command=cfg.test_command,
+                      lint_command=cfg.lint_command, typecheck_command=cfg.typecheck_command)
     hooks = HookRunner(workspace, trust_workspace=cfg.trust_workspace)
     callbacks = AgentCallbacks(
-        on_text=on_text,
-        on_tool_start=on_tool_start,
-        on_tool_end=on_tool_end,
-        on_status=on_status,
+        on_text=terminal_ui.on_text,
+        on_tool_start=terminal_ui.on_tool_start,
+        on_tool_end=terminal_ui.on_tool_end,
+        on_status=terminal_ui.on_status,
     )
     store = SessionStore()
 
     session_id = ""
     if resume_id:
+        info = store.get_session(resume_id)
+        if info is None or Path(info.workspace).resolve() != workspace.resolve():
+            raise ValueError("Session does not exist in this workspace.")
         resumed_history = store.load_messages(resume_id)
         session_id = resume_id
     elif continue_last:
@@ -534,20 +569,23 @@ async def _run_async(
         tracer=tracer,
         llm_compaction=cfg.llm_compaction,
         compaction_provider=compaction_provider,
+        max_total_tokens=cfg.max_total_tokens,
     )
     engine.history = resumed_history
-    persisted_len = len(engine.history)
+    persisted_history = [m.model_dump_json() for m in engine.history]
+    persisted_session = session_id
 
     def _sync_session() -> None:
-        nonlocal persisted_len
-        if len(engine.history) >= persisted_len:
-            new_msgs = engine.history[persisted_len:]
+        nonlocal persisted_history, persisted_session
+        current = [m.model_dump_json() for m in engine.history]
+        if session_id == persisted_session and current[:len(persisted_history)] == persisted_history:
+            new_msgs = engine.history[len(persisted_history):]
             if new_msgs:
                 store.append_messages(session_id, new_msgs)
-                persisted_len = len(engine.history)
         else:
             store.save_messages(session_id, engine.history)
-            persisted_len = len(engine.history)
+        persisted_history = current
+        persisted_session = session_id
 
     await hooks.run_event("session_start", payload={"session_id": session_id})
 
@@ -555,6 +593,8 @@ async def _run_async(
         try:
             is_json = output_format == "json"
             is_stream_json = output_format == "stream-json"
+            if is_json:
+                engine.callbacks = AgentCallbacks()
             if is_stream_json:
                 import json
 
@@ -568,6 +608,7 @@ async def _run_async(
                         flush=True,
                     ),
                 )
+            terminal_ui.begin_task()
             res = await engine.run(prompt, stream=not is_json)
             if is_json or is_stream_json:
                 import json
@@ -579,6 +620,7 @@ async def _run_async(
                             "session_id": session_id,
                             "output": res.final_text,
                             "cancelled": res.cancelled,
+                            "status": res.status,
                             "usage": {
                                 "prompt_tokens": res.usage.prompt_tokens,
                                 "completion_tokens": res.usage.completion_tokens,
@@ -590,32 +632,44 @@ async def _run_async(
                     flush=True,
                 )
             else:
-                console.print()
+                terminal_ui.finish_response()
+                if print_mode and res.status != "completed":
+                    console.print(res.final_text)
             _sync_session()
             if not print_mode and not is_json and not is_stream_json:
-                render_usage(res.usage)
-            return 0 if not res.cancelled else 1
+                terminal_ui.finish_task(res.final_text, res.status, res.usage)
+            return 0 if not res.cancelled and res.status == "completed" else 1
         except Exception as exc:
             if output_format in ("json", "stream-json"):
                 import json
 
-                print(json.dumps({"type": "error", "error": str(exc)}), flush=True)
+                print(json.dumps({"type": "error", "error": redact_secrets(str(exc))}), flush=True)
             else:
-                console.print(f"[red][ERROR][/red] {exc}")
+                console.print(f"[red][ERROR][/red] {redact_secrets(str(exc))}")
             return 1
         finally:
+            terminal_ui.finish_response()
             await hooks.run_event("session_end", payload={"session_id": session_id})
             for client in mcp_clients:
                 await client.close()
 
-    render_banner(alias, mcfg.provider, workspace)
+    render_banner(alias, mcfg.provider, workspace, sandbox=sandbox_mode, session_id=session_id)
     if sandbox_mode != "danger-full-access" and not is_sandbox_supported():
         console.print(
             f"[yellow]Warning: OS sandbox unavailable ({sandbox_status()}). "
             "Shell commands run with user permissions; approve carefully.[/yellow]"
         )
-    completer = WordCompleter(SLASH_COMMANDS, ignore_case=True)
+    completer = WordCompleter(SLASH_COMMANDS, ignore_case=True, meta_dict=COMMAND_DESCRIPTIONS)
     kb = KeyBindings()
+
+    @kb.add("enter")
+    def _submit(event) -> None:
+        event.current_buffer.validate_and_handle()
+
+    @kb.add("escape", "enter")
+    @kb.add("c-j")
+    def _newline(event) -> None:
+        event.current_buffer.insert_text("\n")
 
     @kb.add("c-l")
     def _clear_screen(event: object) -> None:
@@ -635,11 +689,19 @@ async def _run_async(
         event.current_buffer.text = Path(tmp_name).read_text(encoding="utf-8").strip()  # type: ignore[attr-defined]
         Path(tmp_name).unlink(missing_ok=True)
 
-    ps: PromptSession[str] = PromptSession(completer=completer, key_bindings=kb)
+    ps: PromptSession[str] = PromptSession(
+        completer=completer, key_bindings=kb, style=PROMPT_STYLE,
+        auto_suggest=AutoSuggestFromHistory(), multiline=True,
+        prompt_continuation=FormattedText([("class:continuation", "  ... ")]),
+        bottom_toolbar=lambda: prompt_toolbar(engine.mode.value, cfg.default_model or alias,
+                                              engine.context_mgr.total_tokens(engine.history),
+                                              engine.context_mgr.max_context_tokens, engine.total_usage),
+        placeholder=FormattedText([("class:auto-suggestion", "Describe a change, @attach a file, or /help")]),
+    )
 
     while True:
         try:
-            user_input = await ps.prompt_async("\n> ")
+            user_input = await ps.prompt_async(prompt_message(engine.mode.value))
         except (EOFError, KeyboardInterrupt):
             break
         text = user_input.strip()
@@ -660,29 +722,39 @@ async def _run_async(
             console.print(f"[cyan]Editing mode: {ps.editing_mode.value}[/cyan]")
             continue
         if text.startswith("/"):
-            should_exit, session_id = await _handle_slash_command(
-                text, engine, cfg, store, session_id, workspace, checkpoints
-            )
+            try:
+                should_exit, session_id = await _handle_slash_command(
+                    text, engine, cfg, store, session_id, workspace, checkpoints, terminal_ui
+                )
+            finally:
+                terminal_ui.finish_response()
             if should_exit:
                 break
+            _sync_session()
             continue
         try:
+            terminal_ui.begin_task()
             res = await engine.run(_expand_at_files(text, workspace), stream=True)
-            console.print()
+            terminal_ui.finish_task(res.final_text, res.status, res.usage)
             _sync_session()
-            render_usage(res.usage)
-            if engine.mode == AgentMode.PLAN and not res.cancelled:
+            if engine.mode == AgentMode.PLAN and res.status == "completed" and not res.cancelled:
                 approve = console.input("\n[bold]Approve plan and execute? [y/N]: [/bold]").strip().lower()
                 if approve in ("y", "yes"):
                     engine.mode = AgentMode.EXECUTION
+                    terminal_ui.begin_task()
                     res2 = await engine.run("Execute the approved plan.", stream=True)
-                    console.print()
+                    terminal_ui.finish_task(res2.final_text, res2.status, res2.usage)
                     _sync_session()
-                    render_usage(res2.usage)
         except KeyboardInterrupt:
+            terminal_ui.finish_response()
             engine.cancel()
             console.print("\n[yellow]Cancelled.[/yellow]")
+        except asyncio.CancelledError:
+            terminal_ui.finish_response()
+            engine.cancel()
+            raise
         except Exception as exc:
+            terminal_ui.finish_response()
             msg = str(exc)
             if "auth" not in msg.lower() and "api key" not in msg.lower() and (
                 "context" in msg.lower() or "token" in msg.lower()
@@ -695,15 +767,15 @@ async def _run_async(
                         stream=True,
                         append_user_message=False,
                     )
-                    console.print()
+                    terminal_ui.finish_task(res.final_text, res.status, res.usage)
                     _sync_session()
-                    render_usage(res.usage)
                     continue
                 except Exception as retry_exc:
                     msg = str(retry_exc)
             console.print(f"\n[red][API ERROR][/red] {msg}")
             console.print("[dim]Tip: Check your API key, run /compact, or switch with /model <alias>.[/dim]")
 
+    terminal_ui.finish_response()
     await hooks.run_event("session_end", payload={"session_id": session_id})
     for client in mcp_clients:
         await client.close()
@@ -740,18 +812,27 @@ def main(
         False, "--setup", help="Run interactive wizard to add/update a provider, model, API key, and base URL."
     ),
     workspace: Path | None = typer.Option(None, "--workspace", "-w", help="Workspace directory."),
+    trust_workspace: bool = typer.Option(False, "--trust-workspace", help="Trust this project's provider configuration, hooks, and MCP servers for this invocation."),
 ) -> None:
     """devagent CLI — Autonomous Coding Agent."""
     ws = (workspace or Path(".")).resolve()
+    if sandbox not in {"read-only", "workspace-write", "danger-full-access"}:
+        raise typer.BadParameter("Unknown sandbox mode.", param_hint="--sandbox")
+    if output_format not in {"text", "json", "stream-json"}:
+        raise typer.BadParameter("Use text, json, or stream-json.", param_hint="--output-format")
+    if not ws.is_dir():
+        raise typer.BadParameter("Workspace must be an existing directory.", param_hint="--workspace")
     if worktree:
         wt_dir = ws / ".devagent" / "worktrees" / worktree
         if not wt_dir.exists():
             wt_dir.parent.mkdir(parents=True, exist_ok=True)
-            asyncio.run(run_git(["worktree", "add", "-b", worktree, str(wt_dir)], ws))
+            code, output = asyncio.run(run_git(["worktree", "add", "-b", worktree, str(wt_dir)], ws))
+            if code:
+                raise typer.BadParameter(f"Cannot create worktree: {output}", param_hint="--worktree")
         ws = wt_dir
     code = asyncio.run(
         _run_async(
-            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox, max_turns, setup
+            prompt, model, continue_last, resume, print_mode, yes, ws, output_format, sandbox, max_turns, setup, trust_workspace
         )
     )
     raise typer.Exit(code=code)

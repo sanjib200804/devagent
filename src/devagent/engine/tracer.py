@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from devagent.providers.types import TokenUsage
-from devagent.security.boundaries import redact_secrets
+from devagent.security.boundaries import redact_secrets, resolve_workspace_path
 
 
 @dataclass
@@ -63,7 +63,7 @@ class ExecutionTracer:
 
     def __init__(self, workspace: Path, session_id: str | None = None) -> None:
         self.session_id = session_id or uuid.uuid4().hex[:12]
-        self.trace_dir = workspace.resolve() / ".devagent" / "traces"
+        self.trace_dir = resolve_workspace_path(workspace, ".devagent/traces")
         self.trace_path = self.trace_dir / f"{self.session_id}.jsonl"
         self.costs = CostTracker()
         self._t0 = time.monotonic()

@@ -1,7 +1,8 @@
 """Tool registry builder."""
 
-from devagent.tools.base import BaseTool, ToolContext, ToolOutput, ToolRegistry
+from devagent.tools.base import BaseTool, DiscoverToolsTool, ToolContext, ToolOutput, ToolRegistry
 from devagent.tools.browser import BrowserInspectTool
+from devagent.tools.context import SearchCodeTool
 from devagent.tools.filesystem import (
     CreateFileTool,
     DeleteFileTool,
@@ -37,7 +38,7 @@ from devagent.tools.intelligence import (
 )
 from devagent.tools.lsp import LspDiagnosticsTool
 from devagent.tools.patch import ApplyPatchTool
-from devagent.tools.skill_tool import InstallSkillTool
+from devagent.tools.skill_tool import InstallSkillTool, LoadSkillTool
 from devagent.tools.terminal import (
     ExecuteBuildTool,
     ExecuteCommandTool,
@@ -58,6 +59,7 @@ def build_default_registry() -> ToolRegistry:
     reg = ToolRegistry()
     for tool_cls in (
         ReadFileTool,
+        SearchCodeTool,
         WriteFileTool,
         CreateFileTool,
         EditFileTool,
@@ -94,6 +96,7 @@ def build_default_registry() -> ToolRegistry:
         InspectConfigurationTool,
         FindReferencesTool,
         InstallSkillTool,
+        LoadSkillTool,
         ApplyPatchTool,
         LspDiagnosticsTool,
         FetchUrlTool,
@@ -102,6 +105,7 @@ def build_default_registry() -> ToolRegistry:
         TodoWriteTool,
     ):
         reg.register(tool_cls())
+    reg.register(DiscoverToolsTool(reg))
     return reg
 
 

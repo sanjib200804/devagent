@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from devagent.security.boundaries import SecurityError, resolve_workspace_path
 from devagent.security.permissions import PermissionCategory
+from devagent.security.processes import process_options, terminate_process_tree
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 
 KNOWN_LANGUAGE_SERVERS: dict[str, tuple[str, ...]] = {
@@ -121,14 +122,20 @@ class LspDiagnosticsTool(BaseTool):
             cwd=str(ctx.workspace),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
+            **process_options(),
         )
-        stdout, stderr = await proc.communicate()
+        try:
+            stdout, stderr = await proc.communicate()
+        except asyncio.CancelledError:
+            await terminate_process_tree(proc)
+            raise
         raw_out = stdout.decode("utf-8", errors="replace").strip()
         raw_err = stderr.decode("utf-8", errors="replace").strip()
 
         if raw_out:
             formatted = self._format_json_diagnostics(raw_out)
-            return ToolOutput(content=formatted, is_error=False)
+            return ToolOutput(content=formatted, is_error=proc.returncode != 0)
         if raw_err:
             return ToolOutput(content=raw_err[:4000], is_error=proc.returncode != 0)
         return ToolOutput(content="No diagnostics.")

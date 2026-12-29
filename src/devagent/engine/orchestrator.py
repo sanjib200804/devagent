@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -136,6 +136,7 @@ class Orchestrator:
         self.board = MessageBoard()
         self.max_parallel_agents = max(1, max_parallel_agents)
         self.total_usage = TokenUsage()
+        self._node_count = 1
 
     @staticmethod
     def validate_dag(nodes: list[SubtaskNode]) -> None:
@@ -240,7 +241,12 @@ class Orchestrator:
                         task=attempt_task,
                         provider=self.provider,
                         registry=self.registry,
-                        ctx=self.ctx,
+                        ctx=replace(self.ctx, owned_files=tuple(node.owned_files),
+                                    max_budget_usd=(self.ctx.max_budget_usd / self._node_count
+                                                    if self.ctx.max_budget_usd is not None else None),
+                                    max_total_tokens=(self.ctx.max_total_tokens // self._node_count
+                                                      if self.ctx.max_total_tokens is not None else None)),
+                        max_turns=self.ctx.max_turns,
                         extra_tools=board_tools,
                     )
                     self.total_usage.prompt_tokens += res.usage.prompt_tokens
@@ -252,7 +258,7 @@ class Orchestrator:
                         id=node.id,
                         role=node.role,
                         output=res.final_text,
-                        success=not res.cancelled,
+                        success=not res.cancelled and res.status == "completed",
                         attempts=attempt,
                     )
                 except Exception as exc:
@@ -271,6 +277,7 @@ class Orchestrator:
     async def run_dag(self, nodes: list[SubtaskNode]) -> dict[str, SubtaskResult]:
         self.validate_dag(nodes)
         self.check_file_conflicts(nodes)
+        self._node_count = max(1, len(nodes))
 
         pending = {n.id: n for n in nodes}
         running: dict[asyncio.Task[SubtaskResult], str] = {}
@@ -278,6 +285,16 @@ class Orchestrator:
         semaphore = asyncio.Semaphore(self.max_parallel_agents)
         aborted = False
 
+        try:
+            return await self._execute_dag(nodes, pending, running, completed, semaphore, aborted)
+        finally:
+            for task in running:
+                if not task.done():
+                    task.cancel()
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
+
+    async def _execute_dag(self, nodes, pending, running, completed, semaphore, aborted):
         while pending or running:
             # Resolve any nodes blocked by failed upstream dependencies
             for nid in list(pending.keys()):

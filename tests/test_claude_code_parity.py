@@ -105,15 +105,15 @@ async def test_todo_write_tool(tmp_path: Path) -> None:
     assert "[ ] Verify build" in res.content
 
 
-def test_system_prompt_includes_snapshot_and_rules(tmp_path: Path) -> None:
+def test_system_prompt_is_stable_when_workspace_changes(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
     (tmp_path / "src").mkdir()
     reg = build_default_registry()
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
     engine = AgentEngine(MockProvider(), reg, ctx)
     prompt = engine._build_system_prompt()
-    assert "package.json" in prompt
-    assert "src/" in prompt
+    (tmp_path / "new-file.txt").write_text("changed", encoding="utf-8")
+    assert engine._build_system_prompt() == prompt
     assert "Tool hierarchy:" in prompt
     assert "todo_write" in prompt
 
@@ -144,13 +144,14 @@ async def test_consecutive_shell_failure_hint(tmp_path: Path) -> None:
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
     engine = AgentEngine(provider, reg, ctx)
     result = await engine.run("test failure guard")
-    assert result.final_text == "Stopped cleanly."
+    assert result.final_text.startswith("Stopped cleanly.")
+    assert result.status == "failed"
     tool_msgs = [m.content or "" for m in engine.history if m.name == "execute_command"]
     assert any("3 consecutive shell commands failed" in msg for msg in tool_msgs)
 
 
 def test_format_tool_call_clean_style() -> None:
-    assert _format_tool_call(ToolCall(id="1", name="execute_command", arguments={"command": "node -v"})) == "Bash(node -v)"
-    assert _format_tool_call(ToolCall(id="2", name="list_directory", arguments={"path": "."})) == "List(.)"
-    assert _format_tool_call(ToolCall(id="3", name="search_files", arguments={"pattern": "*.tsx"})) == "Glob(*.tsx)"
-    assert _format_tool_call(ToolCall(id="4", name="search_content", arguments={"query": "App"})) == "Grep(App)"
+    assert _format_tool_call(ToolCall(id="1", name="execute_command", arguments={"command": "node -v"})) == "Run  node -v"
+    assert _format_tool_call(ToolCall(id="2", name="list_directory", arguments={"path": "."})) == "List  ."
+    assert _format_tool_call(ToolCall(id="3", name="search_files", arguments={"pattern": "*.tsx"})) == "Find files  *.tsx"
+    assert _format_tool_call(ToolCall(id="4", name="search_content", arguments={"query": "App"})) == "Search  App"

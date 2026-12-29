@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from devagent.providers.types import Message, Role, ToolCall
-from devagent.security.boundaries import redact_secrets
+from devagent.security.boundaries import redact_secrets, redact_structure
 
 
 @dataclass
@@ -100,7 +100,7 @@ class SessionStore:
                     session_id,
                     m.role.value,
                     redact_secrets(m.content) if m.content else m.content,
-                    json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None,
+                    json.dumps(redact_structure([tc.model_dump() for tc in m.tool_calls])) if m.tool_calls else None,
                     m.tool_call_id,
                     m.name,
                     now,
@@ -125,7 +125,7 @@ class SessionStore:
                 session_id,
                 m.role.value,
                 redact_secrets(m.content) if m.content else m.content,
-                json.dumps([tc.model_dump() for tc in m.tool_calls]) if m.tool_calls else None,
+                json.dumps(redact_structure([tc.model_dump() for tc in m.tool_calls])) if m.tool_calls else None,
                 m.tool_call_id,
                 m.name,
                 now,
@@ -169,6 +169,14 @@ class SessionStore:
                 (limit,),
             ).fetchall()
         return [SessionInfo(*r) for r in rows]
+
+    def get_session(self, session_id: str) -> SessionInfo | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, workspace, model_alias, summary, created_at, updated_at FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        return SessionInfo(*row) if row else None
 
     def get_latest_session(self, workspace: Path) -> SessionInfo | None:
         with self._connect() as conn:

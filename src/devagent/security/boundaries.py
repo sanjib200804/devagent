@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 _SECRET_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(sk-[A-Za-z0-9_-]{20,})"),
@@ -67,6 +68,18 @@ def redact_secrets(text: str) -> str:
         else:
             result = pat.sub("[REDACTED]", result)
     return result
+
+
+def redact_structure(value: Any) -> Any:
+    """Redact nested credential fields without corrupting JSON string escaping."""
+    if isinstance(value, dict):
+        sensitive = {"api_key", "apikey", "access_token", "refresh_token", "auth_token",
+                     "password", "secret", "client_secret", "authorization"}
+        return {key: "[REDACTED]" if str(key).lower() in sensitive else redact_structure(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_structure(item) for item in value]
+    return redact_secrets(value) if isinstance(value, str) else value
 
 
 def validate_command(command: str) -> tuple[bool, str]:

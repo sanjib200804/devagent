@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+
+body {
+    color: #000000;
+    background-color: #ffffff;
+}
+</style>
+</head>
+<body>
+    <pre style="font-family:Menlo,'DejaVu Sans Mono',consolas,'Courier New',monospace"><code style="font-family:inherit">
+<span style="color: #5eead4; text-decoration-color: #5eead4">┌──────────────────────────────────────────────────────────────────────────────┐</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>                                                                              <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>  DEVAGENT<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  v0.1.0</span>                                                            <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>  <span style="color: #7f7f7f; text-decoration-color: #7f7f7f">Your coding workspace</span>                                                       <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>                                                                              <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>  <span style="color: #7f7f7f; text-decoration-color: #7f7f7f">Model      </span><span style="font-weight: bold">main</span><span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  /  configured provider</span>                                     <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>  <span style="color: #7f7f7f; text-decoration-color: #7f7f7f">Workspace  </span>E:\Projects\storefront                                           <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>  <span style="color: #7f7f7f; text-decoration-color: #7f7f7f">Access     </span>workspace-write<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  /  session example</span>                              <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>                                                                              <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>  <span style="color: #7f7f7f; text-decoration-color: #7f7f7f">Ask for a change, attach @files, or type /help.</span>                             <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">│</span>                                                                              <span style="color: #5eead4; text-decoration-color: #5eead4">│</span>
+<span style="color: #5eead4; text-decoration-color: #5eead4">└──────────────────────────────────────────────────────────────────────────────┘</span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  Enter send   Ctrl+J </span><span style="color: #bf7fbf; text-decoration-color: #bf7fbf">/</span><span style="color: #7f7f7f; text-decoration-color: #7f7f7f"> Alt+Enter newline   Tab complete   Ctrl+D exit</span>
+
+dev &gt; Fix the login redirect and run the tests.
+
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  run  Read  src/auth.py:20-60</span>
+<span style="color: #008000; text-decoration-color: #008000">  OK    </span><span style="color: #000000; text-decoration-color: #000000">Read  src/auth.py:20-60</span><span style="color: #7fbf7f; text-decoration-color: #7fbf7f">  0.0s</span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  run  Edit  src/auth.py</span>
+<span style="color: #008000; text-decoration-color: #008000">  OK    </span><span style="color: #000000; text-decoration-color: #000000">Edit  src/auth.py</span><span style="color: #7fbf7f; text-decoration-color: #7fbf7f">  0.0s</span>
+<span style="color: #800000; text-decoration-color: #800000">        -    return redirect(&#x27;/&#x27;)</span>
+<span style="color: #008000; text-decoration-color: #008000">        +    return redirect(next_url)</span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  run  Tests</span>
+<span style="color: #008000; text-decoration-color: #008000">  OK    </span><span style="color: #000000; text-decoration-color: #000000">Tests</span><span style="color: #7fbf7f; text-decoration-color: #7fbf7f">  0.0s</span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">        12 passed in 0.83s</span>
+
+<span style="color: #800080; text-decoration-color: #800080; font-weight: bold">Login redirect fixed</span>
+
+The login handler now preserves the requested destination.
+
+<span style="background-color: #272822">                                                                                </span>
+<span style="background-color: #272822"> </span><span style="color: #66d9ef; text-decoration-color: #66d9ef; background-color: #272822">return</span><span style="color: #f8f8f2; text-decoration-color: #f8f8f2; background-color: #272822"> redirect(next_url)</span><span style="background-color: #272822">                                                      </span>
+<span style="background-color: #272822">                                                                                </span>
+
+All <span style="font-weight: bold">12 tests passed</span>. Use <span style="color: #008080; text-decoration-color: #008080; background-color: #000000; font-weight: bold">/diff</span> to review the change.
+
+<span style="color: #008000; text-decoration-color: #008000">COMPLETED</span><span style="color: #7f7f7f; text-decoration-color: #7f7f7f">  3 tool(s)  4.2s  |  Session 6.2k tokens  /  $0.0184 estimated  /  </span>
+<span style="color: #7f7f7f; text-decoration-color: #7f7f7f">3.2k cached</span>
+
+<span style="color: #b8c4d1; text-decoration-color: #b8c4d1; background-color: #17212b"> EXECUTION   main   |   context 8%   |   6.2k tokens   $0.0184   |   /help </span>
+</code></pre>
+</body>
+</html>

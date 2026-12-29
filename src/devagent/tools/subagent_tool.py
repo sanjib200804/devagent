@@ -43,9 +43,11 @@ class DelegateSubagentTool(BaseTool):
             provider=self._provider,
             registry=self._registry,
             ctx=ctx,
+            max_turns=ctx.max_turns,
         )
         return ToolOutput(
             content=res.final_text,
+            is_error=res.cancelled or res.status != "completed",
             metadata={"usage": res.usage.model_dump(), "component": f"subagent:{args.role}"},
         )
 

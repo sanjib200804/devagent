@@ -11,6 +11,8 @@ from typing import Any
 
 import yaml
 
+from devagent.security.processes import process_options, terminate_process_tree
+
 HOOK_EVENTS = (
     "session_start",
     "session_end",
@@ -94,14 +96,18 @@ class HookRunner:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                **process_options(),
             )
             try:
                 out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except TimeoutError:
-                proc.kill()
-                await proc.wait()
+                await terminate_process_tree(proc)
                 results.append((124, f"Hook timed out after {timeout}s."))
                 continue
+            except asyncio.CancelledError:
+                await terminate_process_tree(proc)
+                raise
             out = out_bytes.decode("utf-8", errors="replace") if out_bytes else ""
             results.append((proc.returncode or 0, out.strip()))
         return results

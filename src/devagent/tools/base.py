@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
+import os
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -11,7 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from devagent.security.boundaries import redact_secrets
+from devagent.memory.checkpoints import TurnCheckpoint
+from devagent.security.boundaries import redact_secrets, resolve_workspace_path
 from devagent.security.permissions import PermissionCategory, PermissionManager
 
 
@@ -22,6 +25,41 @@ class ToolContext:
     workspace: Path
     permissions: PermissionManager
     processes: dict[int, subprocess.Popen[str]] = field(default_factory=dict)
+    process_logs: dict[int, Path] = field(default_factory=dict)
+    checkpoint: TurnCheckpoint | None = None
+    owned_files: tuple[str, ...] | None = None
+    max_turns: int = 40
+    max_budget_usd: float | None = None
+    test_command: str | None = None
+    lint_command: str | None = None
+    typecheck_command: str | None = None
+    max_total_tokens: int | None = None
+
+
+FILE_EDIT_TOOLS = frozenset({"write_file", "create_file", "edit_file", "edit_file_lines",
+                             "apply_patch", "move_file", "delete_file", "git_restore"})
+LOCAL_PATH_TOOLS = FILE_EDIT_TOOLS | {"read_file", "list_directory", "search_files", "search_content",
+                                     "get_file_metadata", "inspect_imports", "inspect_symbols", "lsp_diagnostics", "browser_inspect"}
+
+
+def tool_paths(args: dict[str, Any]) -> list[str]:
+    paths = [args[key] for key in ("path", "file_path", "source", "destination", "screenshot_path")
+             if isinstance(args.get(key), str) and args[key]]
+    hunks = args.get("hunks")
+    files = args.get("files")
+    paths.extend(h["path"] for h in (hunks if isinstance(hunks, list) else [])
+                 if isinstance(h, dict) and isinstance(h.get("path"), str))
+    paths.extend(p for p in (files if isinstance(files, list) else []) if isinstance(p, str))
+    return list(dict.fromkeys(paths))
+
+
+def owns_path(ctx: ToolContext, target: str) -> bool:
+    rel = os.path.normcase(resolve_workspace_path(ctx.workspace, target).relative_to(ctx.workspace.resolve()).as_posix())
+    for pattern in ctx.owned_files or ():
+        normalized = os.path.normcase(pattern.replace("\\", "/").removeprefix("./").rstrip("/"))
+        if rel == normalized or rel.startswith(normalized + "/") or fnmatch.fnmatchcase(rel, normalized):
+            return True
+    return False
 
 
 class ToolOutput(BaseModel):
@@ -88,6 +126,13 @@ class ToolRegistry:
         except ValidationError as exc:
             return ToolOutput(content=f"Invalid arguments for {name}: {exc}", is_error=True)
 
+        paths = tool_paths(validated.model_dump())
+        try:
+            if (ctx.owned_files is not None and not tool.read_only
+                    and (name not in FILE_EDIT_TOOLS or not paths or not all(owns_path(ctx, p) for p in paths))):
+                return ToolOutput(content="Blocked: tool writes outside this worker's owned_files. Run verification in the parent agent.", is_error=True)
+        except (ValueError, PermissionError) as exc:
+            return ToolOutput(content=str(exc), is_error=True)
         target_val = (
             raw_args.get("command")
             or raw_args.get("path")
@@ -95,15 +140,41 @@ class ToolRegistry:
             or raw_args.get("url")
             or ""
         )
-        summary = str(target_val) if target_val else f"{name}({raw_args})"
-        allowed, reason = await ctx.permissions.check_with_reason(tool.permission, name, summary)
-        if not allowed:
-            msg = f"Permission denied for {name} ({tool.permission.value})."
-            if reason:
-                msg += f" User/policy feedback: {reason}"
-            return ToolOutput(content=msg, is_error=True)
+        if name in {"execute_tests", "execute_linter", "execute_typecheck"} and not target_val:
+            from devagent.tools.terminal import default_check_command
+
+            kind = {"execute_tests": "test", "execute_linter": "lint", "execute_typecheck": "typecheck"}[name]
+            try:
+                target_val = default_check_command(ctx, kind)
+            except (OSError, ValueError) as exc:
+                return ToolOutput(content=str(exc), is_error=True)
+        summaries = list(paths)
+        if target_val and str(target_val) not in summaries:
+            summaries.append(str(target_val))
+        if not summaries:
+            summaries = [f"{name}({redact_secrets(str(raw_args))})"]
+        for summary in summaries:
+            aliases = []
+            if name in LOCAL_PATH_TOOLS and summary in paths:
+                try:
+                    resolved = resolve_workspace_path(ctx.workspace, summary)
+                    aliases = [str(resolved), resolved.relative_to(ctx.workspace.resolve()).as_posix()]
+                except (ValueError, PermissionError) as exc:
+                    return ToolOutput(content=str(exc), is_error=True)
+            allowed, reason = await ctx.permissions.check_with_reason(tool.permission, name, summary, aliases)
+            if not allowed:
+                msg = f"Permission denied for {name} ({tool.permission.value})."
+                if reason:
+                    msg += f" User/policy feedback: {reason}"
+                return ToolOutput(content=msg, is_error=True)
 
         try:
+            snapshots: list[Path] = []
+            if ctx.checkpoint is not None and name in FILE_EDIT_TOOLS:
+                for target in paths:
+                    path = resolve_workspace_path(ctx.workspace, target)
+                    ctx.checkpoint.snapshot(path)
+                    snapshots.append(path)
             result = await asyncio.wait_for(
                 tool.run(validated, ctx),
                 timeout=tool.timeout_seconds,
@@ -120,15 +191,17 @@ class ToolRegistry:
                 content=redact_secrets(f"Tool {name} failed: {exc}"),
                 is_error=True,
             )
+        finally:
+            if ctx.checkpoint is not None:
+                for path in snapshots:
+                    ctx.checkpoint.seal(path)
 
 
 CORE_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "read_file",
         "write_file",
-        "create_file",
         "edit_file",
-        "edit_file_lines",
         "apply_patch",
         "list_directory",
         "search_files",
@@ -136,14 +209,19 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
         "execute_command",
         "execute_tests",
         "todo_write",
-        "delegate_subagent",
-        "orchestrate_tasks",
+        "discover_tools",
+        "read_tool_output",
+        "search_code",
         "post_message",
         "read_messages",
     }
 )
 
 _TOOL_GROUPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "delegation": (
+        frozenset({"delegate", "parallel", "subagent", "orchestrate", "swarm"}),
+        frozenset({"delegate_subagent", "orchestrate_tasks"}),
+    ),
     "git": (
         frozenset({"git", "commit", "branch", "diff", "merge", "stash", "push", "pull", "restore", "log"}),
         frozenset({"git_status", "git_diff", "git_log", "git_branch", "git_show", "git_commit", "git_restore"}),
@@ -165,8 +243,8 @@ _TOOL_GROUPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset({"start_background_process", "inspect_process", "terminate_process", "execute_build", "execute_linter", "execute_typecheck", "execute_python"}),
     ),
     "fileops": (
-        frozenset({"delete", "remove", "rename", "move", "metadata", "skill", "install"}),
-        frozenset({"delete_file", "move_file", "get_file_metadata", "install_skill"}),
+        frozenset({"delete", "remove", "rename", "move", "metadata", "skill", "install", "create", "lines"}),
+        frozenset({"create_file", "edit_file_lines", "delete_file", "move_file", "get_file_metadata", "install_skill", "load_skill"}),
     ),
 }
 
@@ -186,3 +264,25 @@ def select_tools_for_prompt(prompt: str, registry: ToolRegistry) -> set[str]:
         if tool.name not in _ALL_GROUPED_TOOLS:
             selected.add(tool.name)
     return {name for name in selected if registry.get(name) is not None}
+
+
+class DiscoverToolsArgs(BaseModel):
+    query: str = Field(description="Capability needed, e.g. browser, git, lint, or delegate")
+
+
+class DiscoverToolsTool(BaseTool):
+    name = "discover_tools"
+    description = "Find optional tools and make their schemas available on the next turn."
+    args_schema = DiscoverToolsArgs
+
+    def __init__(self, registry: ToolRegistry) -> None:
+        self.registry = registry
+
+    async def run(self, args: DiscoverToolsArgs, ctx: ToolContext) -> ToolOutput:
+        names = select_tools_for_prompt(args.query, self.registry) - CORE_TOOL_NAMES
+        names.update(tool.name for tool in self.registry.list_tools()
+                     if args.query.lower() in tool.name.lower())
+        names = set(sorted(names)[:10])
+        return ToolOutput(content="\n".join(f"{name}: {tool.description}" for name in sorted(names)
+                                          if (tool := self.registry.get(name)) is not None),
+                          metadata={"load_tools": sorted(names)})

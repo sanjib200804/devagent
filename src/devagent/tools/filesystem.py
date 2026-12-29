@@ -25,6 +25,7 @@ class ReadFileArgs(BaseModel):
     path: str = Field(..., description="Relative or absolute path within workspace.")
     start_line: int | None = Field(default=None, ge=1)
     end_line: int | None = Field(default=None, ge=1)
+    max_lines: int = Field(default=200, ge=1, le=1000)
 
 
 class ReadFileTool(BaseTool):
@@ -41,15 +42,16 @@ class ReadFileTool(BaseTool):
         text = p.read_text(encoding="utf-8", errors="replace")
         file_hash = compute_sha256(text)
         lines = text.splitlines()
-        if args.start_line is not None or args.end_line is not None:
-            s = (args.start_line or 1) - 1
-            e = args.end_line or len(lines)
-            lines = lines[s:e]
-            numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines, start=s + 1))
-        else:
-            numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines, start=1))
+        s = (args.start_line or 1) - 1
+        e = min(args.end_line or len(lines), s + args.max_lines)
+        if e < s:
+            return ToolOutput(content="end_line must not precede start_line.", is_error=True)
+        selected = lines[s:e]
+        numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(selected, start=s + 1))
+        if e < len(lines):
+            numbered += f"\n[More content available: read_file start_line={e + 1}]"
         return ToolOutput(
-            content=f"# {args.path} (sha256={file_hash[:12]}, lines={len(text.splitlines())})\n{numbered}",
+            content=f"# {args.path} (sha256={file_hash}, lines={len(lines)})\n{numbered}",
             metadata={"sha256": file_hash},
         )
 
@@ -168,8 +170,10 @@ class MoveFileTool(BaseTool):
     async def run(self, args: MoveFileArgs, ctx: ToolContext) -> ToolOutput:
         src = resolve_workspace_path(ctx.workspace, args.source)
         dst = resolve_workspace_path(ctx.workspace, args.destination)
-        if not src.exists():
+        if not src.is_file():
             return ToolOutput(content=f"Source not found: {args.source}", is_error=True)
+        if dst.is_dir():
+            return ToolOutput(content="Destination must be a file path, not a directory.", is_error=True)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
         return ToolOutput(content=f"Moved {args.source} -> {args.destination}.")
@@ -242,6 +246,8 @@ class SearchContentTool(BaseTool):
             ]
             for fname in filenames:
                 fp = Path(dirpath) / fname
+                if fp.is_symlink():
+                    continue
                 if not fp.match(args.file_glob):
                     continue
                 try:

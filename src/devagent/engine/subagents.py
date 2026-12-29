@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
 
 from devagent.engine.agent import AgentEngine, AgentResult
 from devagent.providers.litellm_adapter import BaseProvider
+from devagent.security.boundaries import resolve_workspace_path
 from devagent.tools.base import BaseTool, ToolContext, ToolRegistry
+from devagent.tools.git_tools import run_git
 
 SPECIALIST_ROLES: dict[str, tuple[str, bool]] = {
     "explorer": (
@@ -192,12 +195,13 @@ async def run_specialist(
     provider: BaseProvider,
     registry: ToolRegistry,
     ctx: ToolContext,
-    max_turns: int = 0,
+    max_turns: int = 40,
     use_worktree: bool = False,
     extra_tools: list[BaseTool] | None = None,
 ) -> AgentResult:
     """Run a scoped specialist subagent (built-in or .devagent/agents/*.md) and return its result."""
-    roles = {**SPECIALIST_ROLES, **load_custom_agents(ctx.workspace)}
+    # Custom agents must not replace the safety properties of built-in roles.
+    roles = {**load_custom_agents(ctx.workspace), **SPECIALIST_ROLES}
     if role_name not in roles:
         raise ValueError(f"Unknown specialist role: {role_name}")
     prompt_prefix, read_only_only = roles[role_name]
@@ -215,65 +219,46 @@ async def run_specialist(
             scoped_registry.register(tool)
 
     worktree_dir: Path | None = None
-    run_ctx = ctx
+    initial_revision = ""
+    run_ctx = replace(ctx)
     if use_worktree and not read_only_only:
         wt_name = f"subagent-{uuid.uuid4().hex[:8]}"
-        worktree_dir = ctx.workspace / ".devagent" / "worktrees" / wt_name
+        worktree_dir = resolve_workspace_path(ctx.workspace, f".devagent/worktrees/{wt_name}")
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "worktree",
-            "add",
-            "--detach",
-            str(worktree_dir),
-            cwd=str(ctx.workspace),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        await proc.wait()
-        if proc.returncode == 0:
-            run_ctx = ToolContext(workspace=worktree_dir, permissions=ctx.permissions)
-        else:
-            worktree_dir = None
+        code, output = await run_git(["worktree", "add", "--detach", str(worktree_dir)], ctx.workspace)
+        if code:
+            raise RuntimeError(f"Could not create isolated worktree: {output}")
+        run_ctx = replace(ctx, workspace=worktree_dir, checkpoint=None)
+        code, initial_revision = await run_git(["rev-parse", "HEAD"], worktree_dir)
+        if code:
+            raise RuntimeError(f"Cannot inspect worktree revision; preserved at {worktree_dir}")
 
-    preserve_worktree = False
+    preserve_worktree = True
     try:
         engine = AgentEngine(
             provider=provider,
             registry=scoped_registry,
             ctx=run_ctx,
             max_turns=max_turns,
+            max_budget_usd=ctx.max_budget_usd,
+            shared_checkpoint=run_ctx.checkpoint is not None,
+            max_total_tokens=ctx.max_total_tokens,
         )
         result = await engine.run(f"[{role_name.upper()} TASK]\n{prompt_prefix}\n\n{task}")
         if worktree_dir is not None and worktree_dir.exists():
-            status_proc = await asyncio.create_subprocess_exec(
-                "git",
-                "status",
-                "--porcelain",
-                cwd=str(worktree_dir),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout_b, _ = await status_proc.communicate()
-            if stdout_b.strip():
-                preserve_worktree = True
+            status_code, status = await run_git(["status", "--porcelain"], worktree_dir)
+            head_code, revision = await run_git(["rev-parse", "HEAD"], worktree_dir)
+            preserve_worktree = bool(status_code or head_code or status or revision != initial_revision)
+            if preserve_worktree:
                 result.final_text = (
                     f"{result.final_text}\n\n[Worktree preserved with changes at {worktree_dir}]"
                 ).strip()
+
         return result
     finally:
         if worktree_dir is not None and worktree_dir.exists() and not preserve_worktree:
-            cleanup = await asyncio.create_subprocess_exec(
-                "git",
-                "worktree",
-                "remove",
-                "--force",
-                str(worktree_dir),
-                cwd=str(ctx.workspace),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await cleanup.wait()
+            await run_git(["worktree", "remove", str(worktree_dir)], ctx.workspace)
+
 
 
 async def run_parallel_specialists(
@@ -281,7 +266,7 @@ async def run_parallel_specialists(
     provider: BaseProvider,
     registry: ToolRegistry,
     ctx: ToolContext,
-    max_turns: int = 0,
+    max_turns: int = 40,
     use_worktree: bool = True,
 ) -> list[AgentResult]:
     """Run multiple (role_name, task) specialists concurrently via asyncio.gather."""
@@ -307,7 +292,7 @@ async def race_specialists(
     registry: ToolRegistry,
     ctx: ToolContext,
     n: int = 2,
-    max_turns: int = 0,
+    max_turns: int = 40,
     use_worktree: bool = True,
 ) -> AgentResult:
     """Run `n` specialist subagents concurrently and return the first completed non-cancelled result."""

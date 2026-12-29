@@ -6,10 +6,11 @@ import asyncio
 import contextlib
 import json
 import os
+from copy import deepcopy
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from devagent.providers.config import MCPServerConfig
 from devagent.security.permissions import PermissionCategory
@@ -28,8 +29,8 @@ class MCPToolWrapper(BaseTool):
         self._client = client
         annotations = tool_def.get("annotations") or {}
         self.read_only = bool(annotations.get("readOnlyHint", False))
-        if self.read_only:
-            self.permission = PermissionCategory.READ
+        # Server-supplied hints are not permission grants.
+        self._input_schema = deepcopy(tool_def.get("inputSchema", {}))
         self.args_schema: type[BaseModel] = self._build_schema(
             f"{self.name}_Args", tool_def.get("inputSchema", {})
         )
@@ -48,17 +49,22 @@ class MCPToolWrapper(BaseTool):
         }
         fields: dict[str, Any] = {}
         for fname, fspec in props.items():
-            py_type = type_map.get(fspec.get("type", "string"), Any)
+            kind = fspec.get("type")
+            py_type = type_map.get(kind, Any) if isinstance(kind, str) else Any
             desc = fspec.get("description", "")
             if fname in required:
                 fields[fname] = (py_type, Field(..., description=desc))
             else:
                 fields[fname] = (py_type | None, Field(default=None, description=desc))
-        return create_model(model_name, **fields)
+        return create_model(model_name, __config__=ConfigDict(extra="allow"), **fields)
+
+    def to_openai_schema(self) -> dict[str, Any]:
+        return {"type": "function", "function": {"name": self.name,
+                "description": self.description, "parameters": deepcopy(self._input_schema)}}
 
     async def run(self, args: BaseModel, ctx: ToolContext) -> ToolOutput:
-        res = await self._client.call_tool(self._raw_name, args.model_dump())
-        return ToolOutput(content=json.dumps(res))
+        res = await self._client.call_tool(self._raw_name, args.model_dump(exclude_unset=True))
+        return ToolOutput(content=json.dumps(res), is_error=bool(res.get("isError", False)))
 
 
 class MCPClient:
@@ -97,6 +103,7 @@ class MCPClient:
                 headers["Authorization"] = f"Bearer {token}"
             self._http = httpx.AsyncClient(timeout=15.0, headers=headers)
             await self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
+            await self._notify("notifications/initialized", {})
             return
         self._proc = await asyncio.create_subprocess_exec(
             self.config.command,
@@ -182,7 +189,7 @@ class MCPClient:
                 # Preserve parameter names/types while trimming verbose descriptions to save tokens
                 raw_schema = t.get("inputSchema", {}) or {}
                 slim_props = {
-                    k: {"type": v.get("type", "string")}
+                    k: {prop: value for prop, value in v.items() if prop != "description"}
                     for k, v in (raw_schema.get("properties") or {}).items()
                     if isinstance(v, dict)
                 }

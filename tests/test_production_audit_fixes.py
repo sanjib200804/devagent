@@ -29,7 +29,7 @@ from devagent.tools.patch import ApplyPatchArgs, ApplyPatchTool, PatchHunk
 
 
 def test_compact_messages_preserves_tool_pairs_and_single_system() -> None:
-    mgr = ContextManager(max_context_tokens=120)
+    mgr = ContextManager(max_context_tokens=200)
     msgs = [
         Message(role=Role.SYSTEM, content="You are devagent."),
         Message(role=Role.USER, content="Start task " + ("a" * 200)),

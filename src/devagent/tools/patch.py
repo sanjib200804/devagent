@@ -92,6 +92,7 @@ class ApplyPatchTool(BaseTool):
                 fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".devagent_patch_")
                 tmp_path = Path(tmp_name)
                 try:
+                    os.chmod(tmp_path, target.stat().st_mode & 0o777)
                     with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
                         fh.write(new_content)
                     os.replace(tmp_path, target)

@@ -23,7 +23,7 @@ async def test_stress_long_session_120_turns_500_tools(tmp_path: Path) -> None:
             ToolCall(
                 id=f"t{turn}_{j}",
                 name="read_file",
-                arguments={"path": "target.txt", "start_line": 1, "end_line": 5},
+                arguments={"path": "target.txt", "start_line": 1, "end_line": 5 + turn},
             )
             for j in range(5)
         ]
@@ -34,7 +34,7 @@ async def test_stress_long_session_120_turns_500_tools(tmp_path: Path) -> None:
     reg = build_default_registry()
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
     engine = AgentEngine(provider=provider, registry=reg, ctx=ctx, max_turns=120)
-    engine.context_mgr.max_context_tokens = 2000  # force repeated compaction
+    engine.context_mgr.max_context_tokens = 8000  # includes actual tool schemas and response reserve
 
     tracemalloc.start()
     t0 = time.perf_counter()

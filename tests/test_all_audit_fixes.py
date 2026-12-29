@@ -212,7 +212,7 @@ async def test_alternating_loop_detection(tmp_path: Path) -> None:
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
     engine = AgentEngine(provider=provider, registry=registry, ctx=ctx)
     res = await engine.run("do something")
-    assert res.final_text == "Stopped cycling."
+    assert res.status == "blocked"
     assert any("Loop detected" in (m.content or "") for m in engine.history if m.role == Role.TOOL)
 
 
@@ -220,7 +220,8 @@ def test_compaction_preserves_immutable_system_message() -> None:
     cm = ContextManager(max_context_tokens=200)
     msgs = [
         Message(role=Role.SYSTEM, content="Original immutable system prompt."),
-        *[Message(role=Role.USER, content=f"user message {i} " * 20) for i in range(10)],
+        Message(role=Role.USER, content="Keep the system prompt intact."),
+        *[Message(role=Role.ASSISTANT, content=f"progress {i} " * 100) for i in range(10)],
     ]
     compacted = cm.compact_messages(msgs, keep_recent=2)
     assert compacted[0].role == Role.SYSTEM

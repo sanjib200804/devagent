@@ -30,7 +30,7 @@ models:
 """,
         encoding="utf-8",
     )
-    cfg = load_config(tmp_path)
+    cfg = load_config(tmp_path, trust_workspace=True)
     alias, model_cfg = cfg.get_model()
     assert alias == "claude"
     assert model_cfg.api_key == "k-999"

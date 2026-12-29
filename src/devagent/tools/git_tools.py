@@ -7,7 +7,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from devagent.security.boundaries import resolve_workspace_path
 from devagent.security.permissions import PermissionCategory
+from devagent.security.processes import process_options, terminate_process_tree
 from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 
 
@@ -18,8 +20,14 @@ async def run_git(args: list[str], cwd: Path) -> tuple[int, str]:
         cwd=str(cwd),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        stdin=asyncio.subprocess.DEVNULL,
+        **process_options(),
     )
-    stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+    try:
+        stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+    except (TimeoutError, asyncio.CancelledError):
+        await terminate_process_tree(proc)
+        raise
     out = stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else ""
     return proc.returncode or 0, out.strip()
 
@@ -57,7 +65,7 @@ class GitDiffTool(BaseTool):
     async def run(self, args: GitDiffArgs, ctx: ToolContext) -> ToolOutput:
         if not (ctx.workspace / ".git").exists():
             return ToolOutput(content="Not a git repository (no .git directory).")
-        cmd = ["diff"]
+        cmd = ["diff", "--no-ext-diff", "--no-textconv"]
         if args.staged:
             cmd.append("--staged")
         if args.path:
@@ -124,7 +132,11 @@ class GitCommitTool(BaseTool):
 
     async def run(self, args: GitCommitArgs, ctx: ToolContext) -> ToolOutput:
         if args.files:
-            c1, o1 = await run_git(["add", *args.files], ctx.workspace)
+            c1, o1 = await run_git(["add", "--", *args.files], ctx.workspace)
+            if c1 != 0:
+                return ToolOutput(content=o1, is_error=True)
+        else:
+            c1, o1 = await run_git(["add", "-u"], ctx.workspace)
             if c1 != 0:
                 return ToolOutput(content=o1, is_error=True)
         code, out = await run_git(["commit", "-m", args.message], ctx.workspace)
@@ -143,5 +155,8 @@ class GitRestoreTool(BaseTool):
     read_only = False
 
     async def run(self, args: GitRestoreArgs, ctx: ToolContext) -> ToolOutput:
-        code, out = await run_git(["restore", "--", args.path], ctx.workspace)
+        target = resolve_workspace_path(ctx.workspace, args.path)
+        if not target.is_file():
+            return ToolOutput(content="git_restore accepts a single existing file.", is_error=True)
+        code, out = await run_git(["restore", "--source=HEAD", "--", args.path], ctx.workspace)
         return ToolOutput(content=out or f"Restored {args.path}.", is_error=(code != 0))

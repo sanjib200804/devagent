@@ -11,7 +11,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from devagent.providers.types import Message, Role
+from devagent.providers.types import Message, Role, TokenUsage
+from devagent.security.boundaries import resolve_workspace_path
 
 _logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class TaskState:
     goal: str = ""
     steps: list[str] = field(default_factory=list)
     modified_files: list[str] = field(default_factory=list)
+    verification: str = ""
 
     def record_modified(self, path: str) -> None:
         if path not in self.modified_files:
@@ -57,6 +59,10 @@ class TaskState:
             parts.append(f"Goal: {self.goal}")
         if self.modified_files:
             parts.append(f"Modified files: {', '.join(self.modified_files)}")
+        if self.steps:
+            parts.append("Checklist: " + "; ".join(self.steps))
+        if self.verification:
+            parts.append("Verification: " + self.verification)
         return "\n".join(parts)
 
 
@@ -66,7 +72,7 @@ def discover_project_instructions(workspace: Path) -> str:
     for fname in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
         fp = workspace / fname
         if fp.is_file():
-            content = fp.read_text(encoding="utf-8", errors="replace")[:4000]
+            content = fp.read_text(encoding="utf-8", errors="replace")
             sections.append(f"## Project Instructions ({fname})\n{content}")
     return "\n\n".join(sections)
 
@@ -115,6 +121,8 @@ class ContextManager:
         self.max_tool_output_chars = max_tool_output_chars
         self.truncated_outputs: dict[str, str] = {}
         self.inspected_files: dict[str, str] = {}
+        self.task_state = TaskState()
+        self.compaction_usage = TokenUsage()
 
     def total_tokens(self, messages: list[Message], tool_schema_tokens: int = 0) -> int:
         total = tool_schema_tokens
@@ -139,7 +147,12 @@ class ContextManager:
         """Truncate oversized tool output while preserving full text for retrieval."""
         if len(output) <= self.max_tool_output_chars:
             return output
-        self.truncated_outputs[tool_call_id] = output
+        retained = output
+        if len(retained) > 1_999_900:
+            retained = retained[:999_900] + "\n[Output exceeds retention limit; middle omitted]\n" + retained[-999_900:]
+        self.truncated_outputs[tool_call_id] = retained
+        while sum(len(value) for value in self.truncated_outputs.values()) > 2_000_000 and len(self.truncated_outputs) > 1:
+            self.truncated_outputs.pop(next(iter(self.truncated_outputs)))
         lines = output.splitlines()
         head = output[: self.max_tool_output_chars // 2]
         tail = output[-(self.max_tool_output_chars // 4) :]
@@ -185,75 +198,71 @@ class ContextManager:
         out.reverse()
         return out
 
-    def compact_messages(self, messages: list[Message], keep_recent: int = 10) -> list[Message]:
-        """Deduplicate and compact older messages while preserving tool-call pairs and decisions."""
+    def compact_messages(
+        self, messages: list[Message], keep_recent: int = 10,
+        tool_schema_tokens: int = 0, reserve_tokens: int = 0,
+    ) -> list[Message]:
+        """Fit complete tool-call groups into the budget; preserve requirements explicitly."""
         messages = self.deduplicate_tool_outputs(messages)
-        budget = int(self.max_context_tokens * 0.80)
+        budget = int(self.max_context_tokens * 0.80) - tool_schema_tokens - reserve_tokens
         if self.total_tokens(messages) <= budget:
             return messages
-
-        system_msgs = [m for m in messages if m.role == Role.SYSTEM][:1]
-        non_system = [m for m in messages if m.role != Role.SYSTEM]
-
-        # Truncate oversized individual non-system messages when over budget
-        max_single_chars = max(200, (budget * 4) // 2)
-        trimmed_non_system: list[Message] = []
-        for m in non_system:
-            if m.content and len(m.content) > max_single_chars:
-                trimmed_non_system.append(
-                    m.model_copy(
-                        update={
-                            "content": m.content[:max_single_chars]
-                            + f"\n... [truncated {len(m.content) - max_single_chars} chars]"
-                        }
-                    )
-                )
-            else:
-                trimmed_non_system.append(m)
-        non_system = trimmed_non_system
-
-        effective_keep = min(keep_recent, max(2, len(non_system) // 2))
-        if len(non_system) <= effective_keep:
-            return [*system_msgs, *non_system]
-
-        split_idx = len(non_system) - effective_keep
-        # Never split between an assistant tool_call message and its tool responses
-        while split_idx > 0 and non_system[split_idx].role == Role.TOOL:
-            split_idx -= 1
-
-        older = non_system[:split_idx]
-        recent = non_system[split_idx:]
-        # Drop any truly orphaned leading tool messages
-        while recent and recent[0].role == Role.TOOL:
-            recent = recent[1:]
-
-        if not older:
-            return [*system_msgs, *recent]
-
-        preserved: list[str] = []
-        for m in older:
-            if not m.content:
-                continue
-            if m.role == Role.USER or "PLAN" in m.content or "DECISION" in m.content:
-                preserved.append(f"- [KEEP {m.role.value}]: {m.content[:200].replace(chr(10), ' ')}")
-            else:
-                preserved.append(f"- {m.role.value}: {m.content[:100].replace(chr(10), ' ')}")
-
-        summary_block = "[Compacted Earlier Conversation]\n" + "\n".join(preserved[:25])
-        summary_msg = Message(role=Role.USER, content=summary_block)
-        # Keep the leading system message immutable so provider prompt caching stays warm
-        if system_msgs:
-            return [system_msgs[0], summary_msg, *recent]
-        return [summary_msg, *recent]
+        system = [m for m in messages if m.role == Role.SYSTEM][:1]
+        others = [m for m in messages if m.role != Role.SYSTEM]
+        # User requirements are never silently reduced to their first few characters.
+        requirements = list(dict.fromkeys(
+            m.content for m in others if m.role == Role.USER and m.content
+            and not m.content.startswith("[Compacted Earlier Conversation]")
+        ))
+        earlier = [m.content for m in others if m.role == Role.USER and m.content
+                   and m.content.startswith("[Compacted Earlier Conversation]")]
+        notes = [m.content for m in others if m.role == Role.ASSISTANT and m.content
+                 and ("DECISION" in m.content or "PLAN" in m.content)]
+        previous: dict = {}
+        if earlier:
+            raw = earlier[-1].removeprefix("[Compacted Earlier Conversation]\n")
+            try:
+                previous = json.loads(raw)
+                if not isinstance(previous, dict):
+                    previous = {}
+            except (ValueError, TypeError):
+                requirements.insert(0, raw)
+        requirements = list(dict.fromkeys([*previous.get("requirements", []), *requirements]))
+        notes = list(dict.fromkeys([*previous.get("decisions", []), *notes]))[-3:]
+        summary = "[Compacted Earlier Conversation]\n" + json.dumps({
+            "requirements": requirements, "decisions": notes,
+            "task_state": self.task_state.summary(),
+        }, ensure_ascii=False)
+        summary_msg = Message(role=Role.USER, content=summary.strip())
+        base = [*system, summary_msg]
+        if self.total_tokens(base) > budget:
+            raise ValueError("Required instructions and task state exceed the context budget. Start a new session or use a larger context model.")
+        groups: list[list[Message]] = []
+        for message in others:
+            if message.role == Role.TOOL:
+                if groups and groups[-1][0].role == Role.ASSISTANT and groups[-1][0].tool_calls:
+                    groups[-1].append(message)
+            elif message.role != Role.USER:
+                groups.append([message])
+        recent: list[Message] = []
+        for group in reversed(groups[-keep_recent:]):
+            if self.total_tokens([*base, *group, *recent]) > budget:
+                break
+            recent = [*group, *recent]
+        return [*base, *recent]
 
     async def compact_messages_async(
         self,
         messages: list[Message],
         provider: object | None = None,
         keep_recent: int = 10,
+        tool_schema_tokens: int = 0,
+        reserve_tokens: int = 0,
     ) -> list[Message]:
         """Compact older messages using an LLM summarizer when available, falling back to heuristic."""
-        compacted = self.compact_messages(messages, keep_recent=keep_recent)
+        self.compaction_usage = TokenUsage()
+        compacted = self.compact_messages(messages, keep_recent=keep_recent,
+                                          tool_schema_tokens=tool_schema_tokens, reserve_tokens=reserve_tokens)
         if provider is None or not hasattr(provider, "complete"):
             return compacted
         if len(compacted) == len(messages):
@@ -268,12 +277,19 @@ class ContextManager:
                                 role=Role.SYSTEM,
                                 content="Summarize the following conversation history concisely, preserving all decisions, file paths, and requirements.",
                             ),
-                            Message(role=Role.USER, content=m.content),
+                            Message(role=Role.USER, content=json.dumps([item.model_dump(mode="json") for item in messages])),
                         ]
                     )
+                    self.compaction_usage = resp.usage
                     if resp.content:
-                        updated = f"{marker}\n{resp.content.strip()}"
-                        compacted[idx] = m.model_copy(update={"content": updated})
+                        # Keep deterministic requirements even if the summarizer misses one.
+                        payload = json.loads(m.content.split("\n", 1)[1])
+                        payload["model_notes"] = resp.content.strip()
+                        updated = marker + "\n" + json.dumps(payload, ensure_ascii=False)
+                        candidate = [*compacted[:idx], m.model_copy(update={"content": updated}), *compacted[idx + 1:]]
+                        budget = int(self.max_context_tokens * 0.80) - tool_schema_tokens - reserve_tokens
+                        if self.total_tokens(candidate) <= budget:
+                            compacted = candidate
                 except Exception as exc:
                     _logger.warning("LLM compaction failed, keeping heuristic summary: %s", exc)
                 break
@@ -330,7 +346,7 @@ class IncrementalCodeIndex:
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.resolve()
-        self.db_path = self.workspace / ".devagent" / "index.db"
+        self.db_path = resolve_workspace_path(self.workspace, ".devagent/index.db")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -376,8 +392,12 @@ class IncrementalCodeIndex:
                         rel = str(fp.relative_to(self.workspace))
                         seen.add(rel)
                         try:
-                            mtime = fp.stat().st_mtime_ns
-                        except OSError:
+                            fp.resolve().relative_to(self.workspace)
+                            stat = fp.stat()
+                            if fp.is_symlink() or stat.st_size > 2_000_000:
+                                continue
+                            mtime = stat.st_mtime_ns
+                        except (OSError, ValueError):
                             continue
                         if existing.get(rel) == mtime:
                             continue

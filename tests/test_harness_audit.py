@@ -46,7 +46,7 @@ async def test_loop_detection_preserves_tool_call_ids(tmp_path: Path) -> None:
     ctx = ToolContext(workspace=tmp_path, permissions=PermissionManager(auto_approve_all=True))
     engine = AgentEngine(provider=provider, registry=reg, ctx=ctx, max_turns=6)
     res = await engine.run("List files")
-    assert res.final_text == "Stopped looping."
+    assert res.status == "blocked"
     # Every assistant message with tool_calls must be followed by matching Role.TOOL messages
     for idx, msg in enumerate(engine.history):
         if msg.role == Role.ASSISTANT and msg.tool_calls:

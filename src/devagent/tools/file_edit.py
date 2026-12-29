@@ -22,6 +22,8 @@ def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".devagent_tmp_")
     tmp_path = Path(tmp_name)
     try:
+        if path.exists():
+            os.chmod(tmp_path, path.stat().st_mode & 0o777)
         with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
             f.write(content)
         os.replace(tmp_path, path)

@@ -105,8 +105,10 @@ def test_compact_oversized_single_message() -> None:
         Message(role=Role.SYSTEM, content="sys"),
         Message(role=Role.USER, content="x" * 5000),
     ]
-    compacted = cm.compact_messages(msgs)
-    assert cm.total_tokens(compacted) < cm.total_tokens(msgs)
+    import pytest
+
+    with pytest.raises(ValueError, match="context budget"):
+        cm.compact_messages(msgs)
 
 
 async def test_scheduler_partial_parallel_failure_preserves_success(tmp_path: Path) -> None:

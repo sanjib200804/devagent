@@ -36,14 +36,18 @@ DEFAULT_SAFE_READ_COMMANDS: tuple[str, ...] = (
     "pip --version",
     "git --version",
     "git status",
-    "git status *",
+    "git status --short",
+    "git status --porcelain",
     "git diff",
-    "git diff *",
+    "git diff --stat",
+    "git diff --name-only",
+    "git diff --cached --stat",
     "git log",
-    "git log *",
+    "git log --oneline",
     "git branch",
     "git branch --show-current",
-    "git rev-parse *",
+    "git rev-parse --show-toplevel",
+    "git rev-parse --is-inside-work-tree",
 )
 
 
@@ -128,21 +132,23 @@ class PermissionManager:
             self.allow_rules.append(rule)
 
     async def check_with_reason(
-        self, category: PermissionCategory, tool_name: str, summary: str
+        self, category: PermissionCategory, tool_name: str, summary: str,
+        aliases: list[str] | None = None,
     ) -> tuple[bool, str]:
         """Return (allowed, denial_reason). Supports prefix allow rules and denial comments."""
         if tool_name in self._denied_tools:
             return False, f"Tool '{tool_name}' is denied for this session."
-        if any(_match_rule(r, tool_name, summary) for r in self.deny_rules):
+        targets = [summary, *(aliases or [])]
+        if any(_match_rule(r, tool_name, value) for r in self.deny_rules for value in targets):
             return False, "Blocked by deny_rules policy."
         if (
             self.sandbox_mode == "read-only"
-            and category in (PermissionCategory.WRITE, PermissionCategory.EXECUTION)
+            and category in (PermissionCategory.WRITE, PermissionCategory.EXECUTION, PermissionCategory.EXTERNAL)
         ):
             return False, "Blocked by read-only sandbox mode."
-        force_ask = any(_match_rule(r, tool_name, summary) for r in self.ask_rules)
+        force_ask = any(_match_rule(r, tool_name, value) for r in self.ask_rules for value in targets)
         if not force_ask:
-            if any(_match_rule(r, tool_name, summary) for r in self.allow_rules):
+            if any(_match_rule(r, tool_name, value) for r in self.allow_rules for value in targets):
                 return True, ""
             if (
                 self.auto_approve_safe_commands
