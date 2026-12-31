@@ -130,6 +130,25 @@ def _switch_active_model(engine: AgentEngine, alias: str, mcfg: ModelConfig) -> 
             tool_obj.set_provider(new_provider)
 
 
+async def _swarm_git_error(workspace: Path) -> str | None:
+    """Check the prerequisites for isolated worker worktrees without modifying the project."""
+    try:
+        code, inside = await run_git(["rev-parse", "--is-inside-work-tree"], workspace)
+        if code or inside != "true":
+            return (
+                "/swarm requires a Git repository. Open DevAgent inside a repository or run "
+                f"git init in {workspace} and make an initial commit first."
+            )
+        code, _ = await run_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], workspace)
+        if code:
+            return "/swarm requires an initial commit. Commit your project files before retrying."
+    except FileNotFoundError:
+        return "/swarm requires Git. Install Git and make sure it is available on PATH."
+    except OSError as exc:
+        return f"Could not check Git for /swarm: {exc}"
+    return None
+
+
 async def _handle_slash_command(
     cmd_line: str,
     engine: AgentEngine,
@@ -346,24 +365,31 @@ async def _handle_slash_command(
                     dest.write_text(resp.text, encoding="utf-8")
                     console.print(f"[green]Installed skill to {dest}[/green]")
     elif cmd == "/swarm":
-        raw_tasks = " ".join(parts[1:]).strip()
-        if not raw_tasks:
+        task_list = [("coder", task.strip()) for task in arg.split("|") if task.strip()]
+        if not task_list:
             console.print("[red]Usage: /swarm <task1> | <task2> ...[/red]")
         else:
             from devagent.engine.subagents import run_parallel_specialists
 
-            task_list = [("coder", t.strip()) for t in raw_tasks.split("|") if t.strip()]
+            git_error = await _swarm_git_error(engine.ctx.workspace)
+            if git_error:
+                console.print(git_error, style="red", markup=False)
+                return False, session_id
             console.print(f"[cyan]Running {len(task_list)} parallel subagents:[/cyan]")
             for i, (role, t) in enumerate(task_list, 1):
                 console.print(f"  [dim]• Worker {i} [{role}]:[/dim] {t}")
-            results = await run_parallel_specialists(
-                task_list,
-                engine.provider,
-                engine.registry,
-                engine.ctx,
-                max_turns=cfg.max_turns,
-                use_worktree=True,
-            )
+            try:
+                results = await run_parallel_specialists(
+                    task_list,
+                    engine.provider,
+                    engine.registry,
+                    engine.ctx,
+                    max_turns=cfg.max_turns,
+                    use_worktree=True,
+                )
+            except (OSError, RuntimeError) as exc:
+                console.print(redact_secrets(f"/swarm failed: {exc}"), style="red", markup=False)
+                return False, session_id
             for i, ((role, _), r) in enumerate(zip(task_list, results, strict=True), 1):
                 console.print(f"\n[bold green]Worker {i} [{role}]:[/bold green] {r.final_text[:300]}")
                 if "Reached maximum turn limit" in r.final_text:

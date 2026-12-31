@@ -142,6 +142,47 @@ async def test_read_only_cli_preserves_workspace_and_skips_hooks_and_mcp(tmp_pat
     assert {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()} == before
 
 
+@pytest.mark.parametrize("initialized", [False, True])
+async def test_swarm_returns_to_prompt_before_starting_workers_without_commit(tmp_path, initialized, monkeypatch):
+    # A custom pytest base directory may itself be inside the DevAgent checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    if initialized:
+        code, output = await cli.run_git(["init"], tmp_path)
+        assert code == 0, output
+    config = devagentConfig(default_model="mock", models={"mock": ModelConfig(provider="openai", model="mock")})
+    prompt = AsyncMock()
+    prompt.prompt_async.side_effect = ["/swarm create a task manager", "/exit"]
+    with (patch.object(Path, "home", return_value=tmp_path),
+          patch.object(cli, "load_config", return_value=config),
+          patch.object(cli, "LiteLLMAdapter", return_value=MockProvider()),
+          patch.object(cli, "PromptSession", return_value=prompt),
+          patch("devagent.engine.subagents.run_parallel_specialists") as workers,
+          cli.console.capture() as capture):
+        await cli._run_async(None, None, False, None, False, True, tmp_path)
+    workers.assert_not_called()
+    assert prompt.prompt_async.await_count == 2
+    assert not (tmp_path / ".devagent" / "worktrees").exists()
+    output = capture.get()
+    assert "Running 1 parallel subagents" not in output
+    assert ("initial commit" if initialized else "Git repository") in output
+
+
+async def test_swarm_accepts_committed_repo_from_subfolder(tmp_path):
+    for args in (["init"], ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "--allow-empty", "-m", "initial"]):
+        code, output = await cli.run_git(args, tmp_path)
+        assert code == 0, output
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    provider = MockProvider([LLMResponse(content="Done")])
+    engine = AgentEngine(provider, build_default_registry(), ToolContext(workspace, PermissionManager()))
+    with cli.console.capture() as capture:
+        result = await cli._handle_slash_command("/swarm review", engine, devagentConfig(), None, "id", workspace)
+    assert result == (False, "id")
+    assert "Done" in capture.get()
+    assert len(provider.calls) == 1
+
+
 async def test_clear_replaces_saved_session_instead_of_retaining_old_messages(tmp_path):
     config = devagentConfig(default_model="mock", models={"mock": ModelConfig(provider="openai", model="mock")})
     provider = MockProvider([LLMResponse(content="first answer"), LLMResponse(content="second answer")])
