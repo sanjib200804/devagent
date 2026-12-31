@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from devagent.security.boundaries import resolve_workspace_path, validate_command
 from devagent.security.os_sandbox import is_sandbox_supported, wrap_sandboxed_command
@@ -139,22 +139,23 @@ def _python_command(*args: str) -> str:
     return shlex.join(argv)
 
 
-def default_check_command(ctx: ToolContext, kind: str) -> str:
+def default_check_command(ctx: ToolContext, kind: str, *, project: Path | None = None) -> str:
     configured = getattr(ctx, f"{kind}_command", None)
     if configured:
         return configured
-    manifest = ctx.workspace / "package.json"
+    project = project or ctx.workspace
+    manifest = project / "package.json"
     if manifest.is_file():
         data = json.loads(manifest.read_text(encoding="utf-8"))
         scripts = data.get("scripts", {})
         script = "type-check" if kind == "typecheck" and "type-check" in scripts else kind
         if script not in scripts:
             raise ValueError(f"No '{script}' script in package.json. Configure {kind}_command in user config.")
-        runner = "pnpm" if (ctx.workspace / "pnpm-lock.yaml").exists() else "yarn" if (ctx.workspace / "yarn.lock").exists() else "npm"
+        runner = "pnpm" if (project / "pnpm-lock.yaml").exists() else "yarn" if (project / "yarn.lock").exists() else "npm"
         return f"{runner} run {script}"
-    if (ctx.workspace / "Cargo.toml").exists():
+    if (project / "Cargo.toml").exists():
         return {"test": "cargo test", "lint": "cargo clippy", "typecheck": "cargo check"}[kind]
-    if (ctx.workspace / "go.mod").exists():
+    if (project / "go.mod").exists():
         return "go test ./..." if kind == "test" else "go vet ./..."
     return {"test": _python_command("-m", "pytest", "-q"),
             "lint": _python_command("-m", "ruff", "check", "."),
@@ -298,20 +299,79 @@ class OptionalCmdArgs(BaseModel):
     command: str | None = None
 
 
+_PROJECT_MARKERS = ("package.json", "Cargo.toml", "go.mod", "pyproject.toml", "pytest.ini", "setup.py", "setup.cfg")
+
+
+def _test_projects(ctx: ToolContext) -> list[Path]:
+    """Find the closest project for each edit, bounded by the workspace."""
+    root = ctx.workspace.resolve()
+    projects: set[Path] = set()
+    for path in ctx.edited_files:
+        for directory in path.parents:
+            if any((directory / name).is_file() for name in _PROJECT_MARKERS):
+                projects.add(directory)
+                break
+            if directory == root:
+                break
+    if projects:
+        return sorted(projects)
+    if any((root / name).is_file() for name in _PROJECT_MARKERS) or any(root.glob("*.py")):
+        return [root]
+    # A newly scaffolded project may have been created by a shell command.
+    children = [
+        child for child in root.iterdir()
+        if child.is_dir() and not child.is_symlink() and not child.name.startswith(".")
+        and child.name not in {"node_modules", "venv", "__pycache__"}
+        and any((child / name).is_file() for name in _PROJECT_MARKERS)
+    ]
+    if len(children) == 1:
+        return children
+    if children:
+        raise ValueError("Multiple projects found. Specify the test command and project folder explicitly.")
+    return [root]
+
+
+class TestArgs(OptionalCmdArgs):
+    # Keep the exact commands and working directories shown for approval.
+    _checks: list[tuple[Path, str]] = PrivateAttr(default_factory=list)
+
+    def checks(self, ctx: ToolContext) -> list[tuple[Path, str]]:
+        if self._checks:
+            return self._checks
+        if self.command or ctx.test_command:
+            return [(ctx.workspace.resolve(), self.command or ctx.test_command or "")]
+        return [(project, default_check_command(ctx, "test", project=project)) for project in _test_projects(ctx)]
+
+
 class ExecuteTestsTool(ShellTool):
     name = "execute_tests"
-    description = "Run the project's test suite (defaults to pytest)."
-    args_schema = OptionalCmdArgs
+    description = (
+        "Verify edited projects. Omit command to detect their test scripts and working directories. "
+        "Custom commands run from the workspace root."
+    )
+    args_schema = TestArgs
     permission = PermissionCategory.EXECUTION
     read_only = False
     timeout_seconds = 125.0
 
-    async def run(self, args: OptionalCmdArgs, ctx: ToolContext) -> ToolOutput:
-        cmd = args.command or default_check_command(ctx, "test")
-        code, out = await _run_shell(
-            cmd, ctx.workspace, timeout=120.0, sandbox_mode=ctx.permissions.sandbox_mode
-        )
-        return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
+    def preflight(self, args: TestArgs, ctx: ToolContext) -> ToolOutput | None:
+        try:
+            args._checks = args.checks(ctx)
+        except (OSError, ValueError) as exc:
+            return ToolOutput(content=str(exc), is_error=True, metadata={"verification_blocked": True})
+        return super().preflight(args, ctx)
+
+    async def run(self, args: TestArgs, ctx: ToolContext) -> ToolOutput:
+        results = []
+        failed = False
+        for project, cmd in args.checks(ctx):
+            code, out = await _run_shell(
+                cmd, project, timeout=120.0, sandbox_mode=ctx.permissions.sandbox_mode
+            )
+            label = project.relative_to(ctx.workspace.resolve()).as_posix()
+            results.append(f"[{label}] {cmd}\n[exit_code={code}]\n{out}".strip())
+            failed |= code != 0
+        return ToolOutput(content="\n".join(results), is_error=failed)
 
 
 class ExecuteLinterTool(ShellTool):

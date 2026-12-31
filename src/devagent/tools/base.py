@@ -36,6 +36,8 @@ class ToolContext:
     typecheck_command: str | None = None
     max_total_tokens: int | None = None
     failed_commands: dict[tuple[str, float], ToolOutput] = field(default_factory=dict)
+    edited_files: set[Path] = field(default_factory=set)
+    failed_tests: dict[tuple[str, ...], ToolOutput] = field(default_factory=dict)
 
 
 FILE_EDIT_TOOLS = frozenset({"write_file", "create_file", "edit_file", "edit_file_lines",
@@ -170,7 +172,19 @@ class ToolRegistry:
             or raw_args.get("url")
             or ""
         )
-        if name in {"execute_tests", "execute_linter", "execute_typecheck"} and not target_val:
+        summaries = list(paths)
+        test_commands: dict[str, str] = {}
+        if name == "execute_tests":
+            from devagent.tools.terminal import TestArgs
+
+            if isinstance(validated, TestArgs):
+                for project, cmd in validated.checks(ctx):
+                    label = project.relative_to(ctx.workspace.resolve()).as_posix()
+                    summary = cmd if label == "." else f"{cmd} (cwd {label})"
+                    test_commands[summary] = cmd
+                summaries.extend(test_commands)
+                target_val = ""
+        if name in {"execute_tests", "execute_linter", "execute_typecheck"} and not target_val and not summaries:
             from devagent.tools.terminal import default_check_command
 
             kind = {"execute_tests": "test", "execute_linter": "lint", "execute_typecheck": "typecheck"}[name]
@@ -178,13 +192,20 @@ class ToolRegistry:
                 target_val = default_check_command(ctx, kind)
             except (OSError, ValueError) as exc:
                 return ToolOutput(content=str(exc), is_error=True)
-        summaries = list(paths)
         if target_val and str(target_val) not in summaries:
             summaries.append(str(target_val))
         if not summaries:
             summaries = [f"{name}({redact_secrets(str(raw_args))})"]
+        test_key = tuple(summaries) if name == "execute_tests" else ()
+        if test_key in ctx.failed_tests:
+            previous = ctx.failed_tests[test_key]
+            return ToolOutput(
+                content="Verification stopped because the same tests already failed without intervening changes.\n"
+                + previous.content,
+                is_error=True, metadata={"repeat_blocked": True},
+            )
         for summary in summaries:
-            aliases = []
+            aliases = [test_commands[summary]] if summary in test_commands else []
             if name in LOCAL_PATH_TOOLS and summary in paths:
                 try:
                     resolved = resolve_workspace_path(ctx.workspace, summary)
@@ -198,18 +219,25 @@ class ToolRegistry:
                     msg += f" User/policy feedback: {reason}"
                 return ToolOutput(content=msg, is_error=True, metadata={"permission_denied": True})
 
+        timeout = tool.timeout_seconds
+        if test_commands and timeout is not None:
+            timeout *= len(test_commands)
+        snapshots: dict[Path, bytes | None] = {}
         try:
-            snapshots: list[Path] = []
             if ctx.checkpoint is not None and name in FILE_EDIT_TOOLS:
                 for target in paths:
                     path = resolve_workspace_path(ctx.workspace, target)
                     ctx.checkpoint.snapshot(path)
-                    snapshots.append(path)
+                    snapshots[path] = ctx.checkpoint.expected.get(path, ctx.checkpoint.originals[path])
             result = await asyncio.wait_for(
                 tool.run(validated, ctx),
-                timeout=tool.timeout_seconds,
+                timeout=timeout,
             )
             result.content = redact_secrets(result.content)
+            if name in FILE_EDIT_TOOLS and not result.is_error:
+                ctx.edited_files.update(resolve_workspace_path(ctx.workspace, path) for path in paths)
+                if ctx.checkpoint is None:
+                    ctx.failed_tests.clear()
             if command_key is not None:
                 if result.is_error:
                     ctx.failed_commands[command_key] = result.model_copy(update={"content": result.content[:4000]}, deep=True)
@@ -217,21 +245,25 @@ class ToolRegistry:
                     ctx.failed_commands.pop(command_key, None)
             if not tool.read_only and not result.is_error:
                 ctx.failed_commands.clear()
-            return result
         except TimeoutError:
-            return ToolOutput(
-                content=f"Tool {name} timed out after {tool.timeout_seconds}s.",
+            result = ToolOutput(
+                content=f"Tool {name} timed out after {timeout}s.",
                 is_error=True,
             )
         except Exception as exc:
-            return ToolOutput(
+            result = ToolOutput(
                 content=redact_secrets(f"Tool {name} failed: {exc}"),
                 is_error=True,
             )
         finally:
             if ctx.checkpoint is not None:
-                for path in snapshots:
+                for path, before in snapshots.items():
                     ctx.checkpoint.seal(path)
+                    if ctx.checkpoint.expected.get(path, ctx.checkpoint.originals.get(path)) != before:
+                        ctx.failed_tests.clear()
+        if test_key and result.is_error:
+            ctx.failed_tests[test_key] = result.model_copy(update={"content": result.content[:4000]})
+        return result
 
 
 CORE_TOOL_NAMES: frozenset[str] = frozenset(

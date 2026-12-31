@@ -172,7 +172,7 @@ def test_sdk_retries_are_disabled_so_connecting_status_is_immediate():
     assert provider._build_kwargs([], None, False)["num_retries"] == 0
 
 
-async def test_verification_can_recover_after_more_than_two_failures(tmp_path):
+async def test_verification_can_recover_after_multiple_repairs(tmp_path):
     from pydantic import BaseModel
 
     from devagent.tools.base import BaseTool, ToolOutput
@@ -195,7 +195,11 @@ async def test_verification_can_recover_after_more_than_two_failures(tmp_path):
     registry.register(verification)
     provider = MockProvider([
         LLMResponse(tool_calls=[ToolCall(id="write", name="write_file", arguments={"path": "a.txt", "content": "changed"})]),
-        LLMResponse(content="Done"), LLMResponse(content="Done"), LLMResponse(content="Done"),
+        LLMResponse(content="Done"),
+        LLMResponse(tool_calls=[ToolCall(id="fix1", name="write_file", arguments={"path": "a.txt", "content": "fix 1"})]),
+        LLMResponse(content="Done"),
+        LLMResponse(tool_calls=[ToolCall(id="fix2", name="write_file", arguments={"path": "a.txt", "content": "fix 2"})]),
+        LLMResponse(content="Done"),
     ])
     printed = []
     engine = AgentEngine(provider, registry, ToolContext(tmp_path, PermissionManager(auto_approve_all=True)),
@@ -205,6 +209,33 @@ async def test_verification_can_recover_after_more_than_two_failures(tmp_path):
     assert verification.attempts == 3
     assert printed == ["Done"]
     assert sum(msg.content == "Done" for msg in engine.history) == 1
+
+
+@pytest.mark.parametrize("retry", ["automatic", "explicit", "unchanged_write"])
+async def test_failed_verification_stops_without_rerunning(tmp_path, monkeypatch, retry):
+    (tmp_path / "coffee").mkdir()
+    (tmp_path / "coffee/package.json").write_text('{"scripts": {"test": "react-scripts test"}}')
+    write = ToolCall(id="w", name="write_file", arguments={"path": "coffee/src/App.tsx", "content": "edited"})
+    responses = [LLMResponse(tool_calls=[write]), LLMResponse(content="Done")]
+    if retry == "explicit":
+        responses.append(LLMResponse(tool_calls=[ToolCall(id="test", name="execute_tests", arguments={})]))
+    elif retry == "unchanged_write":
+        responses.append(LLMResponse(tool_calls=[write.model_copy(update={"id": "w2"})]))
+    responses.append(LLMResponse(content="Done"))
+    run = AsyncMock(return_value=(1, "test failed"))
+    monkeypatch.setattr("devagent.tools.terminal._run_shell", run)
+    printed = []
+    started = []
+    engine = AgentEngine(MockProvider(responses), build_default_registry(),
+                         ToolContext(tmp_path, PermissionManager(auto_approve_all=True)),
+                         verify_on_edit=True, callbacks=AgentCallbacks(on_text=printed.append, on_tool_start=started.append))
+    result = await engine.run("Fix coffee", stream=True)
+    assert result.status == "failed"
+    assert "test failed" in result.final_text
+    assert "coffee" in result.final_text
+    assert not printed
+    assert sum(call.id.startswith("auto_verify_") for call in started) == 1
+    run.assert_awaited_once_with("npm run test", tmp_path / "coffee", timeout=120.0, sandbox_mode="workspace-write")
 
 
 @pytest.mark.parametrize("explicit_test", [False, True])

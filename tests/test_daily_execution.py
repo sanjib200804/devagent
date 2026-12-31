@@ -97,6 +97,48 @@ def test_verification_selects_project_scripts(tmp_path):
     assert default_check_command(ctx, "test") == "custom test runner"
 
 
+async def test_verification_uses_nearest_project_for_each_edit(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+    coffee = tmp_path / "apps" / "coffee shop"
+    coffee.mkdir(parents=True)
+    (coffee / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
+    (coffee / "pnpm-lock.yaml").touch()
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend/go.mod").touch()
+    approval = AsyncMock(return_value=True)
+    ctx = ToolContext(tmp_path, PermissionManager(approval_callback=approval))
+    registry = build_default_registry()
+    for path in ("apps/coffee shop/src/App.tsx", "apps/coffee shop/src/Button.tsx", "backend/main.go"):
+        result = await registry.execute("write_file", {"path": path, "content": "new"}, ctx)
+        assert not result.is_error
+    approval.reset_mock()
+    run = AsyncMock(return_value=(0, "passed"))
+    monkeypatch.setattr("devagent.tools.terminal._run_shell", run)
+    result = await registry.execute("execute_tests", {}, ctx)
+    assert not result.is_error, result.content
+    assert [call.args for call in run.await_args_list] == [
+        ("pnpm run test", coffee), ("go test ./...", tmp_path / "backend"),
+    ]
+    assert [call.args[2] for call in approval.await_args_list] == [
+        "pnpm run test (cwd apps/coffee shop)", "go test ./... (cwd backend)",
+    ]
+    ctx.test_command = "custom test runner"
+    await registry.execute("execute_tests", {}, ctx)
+    assert run.await_args.args == ("custom test runner", tmp_path)
+
+
+async def test_verification_detects_scaffolded_subproject_without_file_edits(tmp_path, monkeypatch):
+    coffee = tmp_path / "coffee"
+    coffee.mkdir()
+    (coffee / "package.json").write_text('{"scripts": {"test": "react-scripts test"}}')
+    run = AsyncMock(return_value=(0, "passed"))
+    monkeypatch.setattr("devagent.tools.terminal._run_shell", run)
+    ctx = ToolContext(tmp_path, PermissionManager(auto_approve_all=True))
+    result = await build_default_registry().execute("execute_tests", {}, ctx)
+    assert not result.is_error, result.content
+    assert run.await_args.args == ("npm run test", coffee)
+
+
 async def test_background_output_can_be_inspected(tmp_path):
     registry = build_default_registry()
     ctx = ToolContext(tmp_path, PermissionManager(auto_approve_all=True, sandbox_mode="danger-full-access"))
