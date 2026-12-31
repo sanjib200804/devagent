@@ -12,7 +12,7 @@ import yaml
 from devagent.engine.agent import AgentEngine, AgentResult
 from devagent.providers.litellm_adapter import BaseProvider
 from devagent.security.boundaries import resolve_workspace_path
-from devagent.tools.base import BaseTool, ToolContext, ToolRegistry
+from devagent.tools.base import BaseTool, DiscoverToolsTool, ToolContext, ToolRegistry
 from devagent.tools.git_tools import run_git
 
 SPECIALIST_ROLES: dict[str, tuple[str, bool]] = {
@@ -212,6 +212,10 @@ async def run_specialist(
     scoped_registry = ToolRegistry()
     allowlist = ROLE_TOOL_ALLOWLISTS.get(role_name)
     for tool in registry.list_tools():
+        if isinstance(tool, DiscoverToolsTool):
+            # Discovery must only inspect the tools available to this specialist.
+            scoped_registry.register(DiscoverToolsTool(scoped_registry))
+            continue
         if read_only_only and not tool.read_only:
             continue
         if allowlist is not None and tool.name not in allowlist:

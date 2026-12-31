@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import os
+import re
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -251,15 +252,15 @@ CORE_TOOL_NAMES: frozenset[str] = frozenset(
 
 _TOOL_GROUPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "delegation": (
-        frozenset({"delegate", "parallel", "subagent", "orchestrate", "swarm"}),
+        frozenset({"delegate", "explore", "parallel", "subagent", "subagents", "orchestrate", "swarm"}),
         frozenset({"delegate_subagent", "orchestrate_tasks"}),
     ),
     "git": (
-        frozenset({"git", "commit", "branch", "diff", "merge", "stash", "push", "pull", "restore", "log"}),
+        frozenset({"git", "commit", "commits", "branch", "diff", "merge", "stash", "push", "pull", "restore", "log"}),
         frozenset({"git_status", "git_diff", "git_log", "git_branch", "git_show", "git_commit", "git_restore"}),
     ),
     "browser": (
-        frozenset({"browser", "playwright", "screenshot", "click", "localhost", "webpage", "dom"}),
+        frozenset({"browser", "playwright", "screenshot", "screenshots", "click", "localhost", "webpage", "page", "dom"}),
         frozenset({"browser_inspect"}),
     ),
     "web": (
@@ -275,7 +276,7 @@ _TOOL_GROUPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset({"start_background_process", "inspect_process", "terminate_process", "execute_build", "execute_linter", "execute_typecheck", "execute_python"}),
     ),
     "fileops": (
-        frozenset({"delete", "remove", "rename", "move", "metadata", "skill", "install", "create", "lines"}),
+        frozenset({"delete", "remove", "rename", "move", "metadata", "skill", "skills", "install", "create", "lines"}),
         frozenset({"create_file", "edit_file_lines", "delete_file", "move_file", "get_file_metadata", "install_skill", "load_skill"}),
     ),
 }
@@ -283,19 +284,35 @@ _TOOL_GROUPS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
 _ALL_GROUPED_TOOLS: frozenset[str] = frozenset().union(*(tools for _, tools in _TOOL_GROUPS.values()))
 
 
-def select_tools_for_prompt(prompt: str, registry: ToolRegistry) -> set[str]:
-    """Select a token-efficient tool subset matching the prompt plus core & custom/MCP tools."""
-    words = {w.strip(".,:;!?()[]{}'\"`/\\").lower() for w in prompt.split()}
-    selected: set[str] = set(CORE_TOOL_NAMES)
-    for keywords, tools in _TOOL_GROUPS.values():
-        if words & keywords:
-            selected.update(tools)
-
-    # Always keep custom/MCP/board tools not belonging to built-in grouped sets
+def _matching_tools(prompt: str, registry: ToolRegistry) -> set[str]:
+    text = prompt.casefold()
+    words = set(re.findall(r"\w+", text))
+    matches: set[str] = set()
+    for group, (keywords, tools) in _TOOL_GROUPS.items():
+        if group in words or words & keywords:
+            matches.update(tools)
+    if re.search(r"\b(?:show|review|inspect|compare)\s+(?:the\s+)?changes\b", text):
+        matches.add("git_diff")
     for tool in registry.list_tools():
-        if tool.name not in _ALL_GROUPED_TOOLS:
-            selected.add(tool.name)
-    return {name for name in selected if registry.get(name) is not None}
+        name = tool.name.casefold()
+        if name in words:
+            matches.add(tool.name)
+        elif name.startswith("mcp_"):
+            # Match a server or capability name without loading every MCP schema.
+            parts = set(re.split(r"[_-]+", name.removeprefix("mcp_")))
+            if words & (parts - {"get", "list", "read", "write", "search", "create", "update", "delete"}):
+                matches.add(tool.name)
+    return matches
+
+
+def select_tools_for_prompt(prompt: str, registry: ToolRegistry) -> set[str]:
+    """Keep core and custom tools available and select optional schemas per request."""
+    selected = CORE_TOOL_NAMES | _matching_tools(prompt, registry)
+    return {
+        tool.name for tool in registry.list_tools()
+        if tool.name in selected
+        or (tool.name not in _ALL_GROUPED_TOOLS and not tool.name.startswith("mcp_"))
+    }
 
 
 class DiscoverToolsArgs(BaseModel):
@@ -311,10 +328,19 @@ class DiscoverToolsTool(BaseTool):
         self.registry = registry
 
     async def run(self, args: DiscoverToolsArgs, ctx: ToolContext) -> ToolOutput:
-        names = select_tools_for_prompt(args.query, self.registry) - CORE_TOOL_NAMES
-        names.update(tool.name for tool in self.registry.list_tools()
-                     if args.query.lower() in tool.name.lower())
-        names = set(sorted(names)[:10])
-        return ToolOutput(content="\n".join(f"{name}: {tool.description}" for name in sorted(names)
-                                          if (tool := self.registry.get(name)) is not None),
-                          metadata={"load_tools": sorted(names)})
+        query = args.query.strip().casefold()
+        matches = _matching_tools(query, self.registry) - CORE_TOOL_NAMES
+        candidates = [
+            tool for tool in self.registry.list_tools()
+            if query and (tool.name in matches or query in tool.name.casefold()
+                          or query in tool.description.casefold())
+        ]
+        candidates.sort(key=lambda tool: (
+            tool.name.casefold() != query, query not in tool.name.casefold(), tool.name
+        ))
+        found = candidates[:10]
+        return ToolOutput(
+            content="\n".join(f"{tool.name}: {tool.description}" for tool in found)
+            or "No matching tools. Try a capability or tool name.",
+            metadata={"load_tools": [tool.name for tool in found]},
+        )

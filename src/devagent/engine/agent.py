@@ -463,17 +463,24 @@ class AgentEngine:
 
             allowed_calls: list[ToolCall] = []
             vetoed_messages: dict[str, str] = {}
+            requested_names: set[str] = set()
             for tc in resp.tool_calls:
                 if self.callbacks.on_tool_start:
                     self.callbacks.on_tool_start(tc)
-                if self.mode == AgentMode.PLAN:
-                    tool_obj = self.registry.get(tc.name)
-                    if tool_obj is None or not tool_obj.read_only:
-                        vetoed_messages[tc.id] = (
-                            f"Blocked in PLAN mode: '{tc.name}' is mutating. "
-                            "Switch to /execute mode to modify files or run commands."
-                        )
-                        continue
+                tool_obj = self.registry.get(tc.name)
+                if self.mode == AgentMode.PLAN and (tool_obj is None or not tool_obj.read_only):
+                    vetoed_messages[tc.id] = (
+                        f"Blocked in PLAN mode: '{tc.name}' is mutating. "
+                        "Switch to /execute mode to modify files or run commands."
+                    )
+                    continue
+                if tool_obj is not None and allowed_names is not None and tc.name not in allowed_names:
+                    requested_names.add(tc.name)
+                    vetoed_messages[tc.id] = (
+                        f"{tc.name} was not executed. Its schema will be available next turn. "
+                        "Retry with the documented arguments."
+                    )
+                    continue
                 if self.hooks.hooks.get("pre_tool"):
                     pre_res = await self.hooks.run_event(
                         "pre_tool",
@@ -541,19 +548,11 @@ class AgentEngine:
                 if tc.name in {"execute_tests", "execute_linter", "execute_typecheck", "execute_build"}:
                     state.verification = f"{tc.name}: {'failed' if res.is_error else 'passed'}"
                 requested_tools = res.metadata.get("load_tools")
-                tools_to_load = list(requested_tools) if isinstance(requested_tools, list) else []
+                if isinstance(requested_tools, list):
+                    requested_names.update(name for name in requested_tools if isinstance(name, str))
                 recovery_tool = res.metadata.get("retry_with")
                 if isinstance(recovery_tool, str):
-                    tools_to_load.append(recovery_tool)
-                if allowed_names is not None and tools_to_load:
-                    for name in tools_to_load:
-                        if not isinstance(name, str):
-                            continue
-                        tool = self.registry.get(name)
-                        if tool is not None and (self.mode != AgentMode.PLAN or tool.read_only):
-                            allowed_names.add(name)
-                    tools_schema = self.registry.to_openai_tools(allowed_names)
-                    tool_schema_tokens = estimate_tokens(json.dumps(tools_schema))
+                    requested_names.add(recovery_tool)
                 # Roll up subagent/orchestrator token & cost usage into parent budget/tracer
                 sub_usage_raw = res.metadata.get("usage") if res.metadata else None
                 if isinstance(sub_usage_raw, dict):
@@ -598,6 +597,17 @@ class AgentEngine:
                         content=truncated,
                     )
                 )
+
+            if allowed_names is not None:
+                new_names = {
+                    name for name in requested_names - allowed_names
+                    if (tool := self.registry.get(name)) is not None
+                    and (self.mode != AgentMode.PLAN or tool.read_only)
+                }
+                if new_names:
+                    allowed_names.update(new_names)
+                    tools_schema = self.registry.to_openai_tools(allowed_names)
+                    tool_schema_tokens = estimate_tokens(json.dumps(tools_schema))
 
         if self.tracer:
             self.tracer.log_cost_summary()
