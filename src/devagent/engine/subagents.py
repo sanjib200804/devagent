@@ -228,7 +228,7 @@ async def run_specialist(
     worktree_dir: Path | None = None
     initial_revision = ""
     run_ctx = replace(ctx, failed_commands={})
-    if use_worktree and not read_only_only:
+    if use_worktree and not read_only_only and not ctx.permissions.read_only:
         wt_name = f"subagent-{uuid.uuid4().hex[:8]}"
         worktree_dir = resolve_workspace_path(ctx.workspace, f".devagent/worktrees/{wt_name}")
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)

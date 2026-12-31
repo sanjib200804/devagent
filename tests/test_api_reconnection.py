@@ -197,10 +197,67 @@ async def test_verification_can_recover_after_more_than_two_failures(tmp_path):
         LLMResponse(tool_calls=[ToolCall(id="write", name="write_file", arguments={"path": "a.txt", "content": "changed"})]),
         LLMResponse(content="Done"), LLMResponse(content="Done"), LLMResponse(content="Done"),
     ])
-    engine = AgentEngine(provider, registry, ToolContext(tmp_path, PermissionManager(auto_approve_all=True)), verify_on_edit=True)
-    result = await engine.run("Fix and verify")
+    printed = []
+    engine = AgentEngine(provider, registry, ToolContext(tmp_path, PermissionManager(auto_approve_all=True)),
+                         verify_on_edit=True, callbacks=AgentCallbacks(on_text=printed.append))
+    result = await engine.run("Fix and verify", stream=True)
     assert result.status == "completed"
     assert verification.attempts == 3
+    assert printed == ["Done"]
+    assert sum(msg.content == "Done" for msg in engine.history) == 1
+
+
+@pytest.mark.parametrize("explicit_test", [False, True])
+async def test_denied_verification_stops_without_publishing_success(tmp_path, explicit_test):
+    calls = [ToolCall(id="write", name="write_file", arguments={"path": "a.txt", "content": "changed"})]
+    if explicit_test:
+        calls.append(ToolCall(id="test", name="execute_tests", arguments={}))
+    provider = MockProvider([
+        LLMResponse(tool_calls=calls),
+        LLMResponse(content="Done"),
+    ])
+    printed = []
+    permissions = PermissionManager(auto_approve_all=True, deny_rules=["execute_tests"])
+    engine = AgentEngine(provider, build_default_registry(), ToolContext(tmp_path, permissions),
+                         verify_on_edit=True, callbacks=AgentCallbacks(on_text=printed.append), max_turns=3)
+    result = await engine.run("Edit and test", stream=True)
+    assert result.status == "blocked"
+    assert "Permission denied" in result.final_text
+    assert not printed
+
+
+@pytest.mark.parametrize("order, expected", [
+    (["test", "write"], ["before", "after"]),
+    (["write", "test"], ["after"]),
+    (["write", "test", "rewrite"], ["after", "last"]),
+])
+async def test_verification_follows_latest_edit_in_batch(tmp_path, order, expected, monkeypatch):
+    from devagent.tools.base import ToolOutput
+
+    path = tmp_path / "a.txt"
+    path.write_text("before")
+    calls = {
+        "write": ToolCall(id="w", name="write_file", arguments={"path": "a.txt", "content": "after"}),
+        "rewrite": ToolCall(id="r", name="write_file", arguments={"path": "a.txt", "content": "last"}),
+        "test": ToolCall(id="t", name="execute_tests", arguments={}),
+    }
+    provider = MockProvider([
+        LLMResponse(tool_calls=[calls[name] for name in order]),
+        LLMResponse(content="Done"),
+    ])
+    registry = build_default_registry()
+    checked = []
+
+    async def verify(args, ctx):
+        checked.append(path.read_text())
+        return ToolOutput(content="passed")
+
+    monkeypatch.setattr(registry.get("execute_tests"), "run", verify)
+    engine = AgentEngine(provider, registry, ToolContext(tmp_path, PermissionManager(auto_approve_all=True)),
+                         verify_on_edit=True)
+    result = await engine.run("Edit and test")
+    assert result.status == "completed"
+    assert checked == expected
 
 
 async def test_default_agent_continues_beyond_forty_turns(tmp_path):

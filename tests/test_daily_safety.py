@@ -117,6 +117,23 @@ async def test_read_only_blocks_browser_before_execution(tmp_path):
     assert "read-only" in result.content
 
 
+async def test_read_only_git_status_does_not_refresh_index(tmp_path):
+    from devagent.tools.git_tools import run_git
+
+    assert (await run_git(["init"], tmp_path))[0] == 0
+    source = tmp_path / "tracked.txt"
+    source.write_text("tracked")
+    assert (await run_git(["add", "tracked.txt"], tmp_path))[0] == 0
+    index = tmp_path / ".git" / "index"
+    before = index.read_bytes()
+    source.touch()
+    ctx = ToolContext(tmp_path, PermissionManager(sandbox_mode="read-only"))
+    result = await build_default_registry().execute("git_status", {}, ctx)
+    assert not result.is_error
+    assert "tracked.txt" in result.content
+    assert index.read_bytes() == before
+
+
 @pytest.mark.parametrize("commit_changes", [False, True])
 async def test_worktrees_preserve_committed_changes_and_remove_clean_runs(tmp_path, commit_changes):
     from devagent.engine.subagents import run_specialist

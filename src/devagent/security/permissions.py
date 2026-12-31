@@ -121,6 +121,10 @@ class PermissionManager:
         self.deny_rules: list[str] = list(deny_rules or [])
         self.ask_rules: list[str] = list(ask_rules or [])
 
+    @property
+    def read_only(self) -> bool:
+        return self.sandbox_mode == "read-only"
+
     def grant_category(self, category: PermissionCategory) -> None:
         self.auto_approve[category] = True
 
@@ -141,10 +145,7 @@ class PermissionManager:
         targets = [summary, *(aliases or [])]
         if any(_match_rule(r, tool_name, value) for r in self.deny_rules for value in targets):
             return False, "Blocked by deny_rules policy."
-        if (
-            self.sandbox_mode == "read-only"
-            and category in (PermissionCategory.WRITE, PermissionCategory.EXECUTION, PermissionCategory.EXTERNAL)
-        ):
+        if self.read_only and category != PermissionCategory.READ:
             return False, "Blocked by read-only sandbox mode."
         force_ask = any(_match_rule(r, tool_name, value) for r in self.ask_rules for value in targets)
         if not force_ask:

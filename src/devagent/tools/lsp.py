@@ -52,8 +52,8 @@ class LspDiagnosticsTool(BaseTool):
         "(pyright, ruff, tsc, gopls) and return structured issues."
     )
     args_schema = LspDiagnosticsArgs
-    permission = PermissionCategory.READ
-    read_only = True
+    permission = PermissionCategory.EXECUTION
+    read_only = False
     timeout_seconds = 30.0
 
     @staticmethod

@@ -1,6 +1,7 @@
 """Budget, discovery and machine-output behavior for daily coding."""
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,7 +10,7 @@ from devagent import cli
 from devagent.context.manager import ContextManager
 from devagent.engine.agent import AgentEngine
 from devagent.memory.sessions import SessionStore
-from devagent.providers.config import ModelConfig, devagentConfig
+from devagent.providers.config import MCPServerConfig, ModelConfig, devagentConfig
 from devagent.providers.litellm_adapter import MockProvider
 from devagent.providers.types import LLMResponse, Message, Role, TokenUsage, ToolCall
 from devagent.security.permissions import PermissionManager
@@ -103,6 +104,42 @@ async def test_indexed_search_returns_relevant_source(tmp_path):
                                                     ToolContext(tmp_path, PermissionManager()))
     assert not result.is_error
     assert "auth.py:1-2" in result.content
+
+
+async def test_read_only_cli_preserves_workspace_and_skips_hooks_and_mcp(tmp_path):
+    workspace = tmp_path / "project"
+    config_dir = workspace / ".devagent"
+    config_dir.mkdir(parents=True)
+    (config_dir / "hooks.yaml").write_text("session_start:\n  - echo hook > hook.txt\n")
+    (workspace / "auth.py").write_text("def validate_session_token():\n    return True\n")
+    before = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
+    config = devagentConfig(
+        default_model="mock", models={"mock": ModelConfig(provider="openai", model="mock")},
+        trust_workspace=True, auto_memory=True,
+        mcp_servers={"local": MCPServerConfig(command="unused")},
+    )
+    provider = MockProvider([
+        LLMResponse(tool_calls=[
+            ToolCall(id="s", name="search_code", arguments={"query": "validate_session_token"}),
+            ToolCall(id="l", name="lsp_diagnostics", arguments={}),
+        ]),
+        LLMResponse(content="Done"),
+    ])
+    prompt = AsyncMock()
+    prompt.prompt_async.side_effect = [
+        "!echo changed > shell.txt", "/init", "/memory add note", "/mcp add test cmd",
+        "/swarm review", "Search the code", "/exit",
+    ]
+    with (patch.object(Path, "home", return_value=workspace),
+          patch.object(cli, "load_config", return_value=config),
+          patch.object(cli, "LiteLLMAdapter", return_value=provider),
+          patch.object(cli, "MCPClient") as mcp,
+          patch.object(cli, "PromptSession", return_value=prompt)):
+        await cli._run_async(None, None, False, None, False, True, workspace, sandbox_mode="read-only")
+    mcp.assert_not_called()
+    assert "auth.py:1-2" in provider.calls[-1][-2].content
+    assert "read-only" in provider.calls[-1][-1].content
+    assert {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()} == before
 
 
 async def test_clear_replaces_saved_session_instead_of_retaining_old_messages(tmp_path):

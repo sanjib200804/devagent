@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sqlite3
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -342,40 +343,42 @@ def _chunk_file(
 
 
 class IncrementalCodeIndex:
-    """Persistent SQLite FTS5 index (.devagent/index.db) with AST & overlapping line chunking."""
+    """SQLite FTS5 index with AST and overlapping line chunking."""
 
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, *, connection: sqlite3.Connection | None = None) -> None:
         self.workspace = workspace.resolve()
-        self.db_path = resolve_workspace_path(self.workspace, ".devagent/index.db")
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = connection
+        if connection is None:
+            self.db_path = resolve_workspace_path(self.workspace, ".devagent/index.db")
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
+    def _connect(self) -> closing[sqlite3.Connection] | nullcontext[sqlite3.Connection]:
+        if self.connection is not None:
+            return nullcontext(self.connection)
+        return closing(sqlite3.connect(self.db_path, timeout=5.0))
+
     def _init_db(self) -> None:
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
-        try:
-            with conn:
-                conn.execute("PRAGMA journal_mode = WAL")
-                conn.execute("PRAGMA busy_timeout = 5000")
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS file_meta (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL)"
-                )
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(code_fts)").fetchall()}
-                if cols and "start_line" not in cols:
-                    # Migrate legacy unchunked schema cleanly
-                    conn.execute("DROP TABLE code_fts")
-                    conn.execute("DELETE FROM file_meta")
-                conn.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(path, start_line UNINDEXED, end_line UNINDEXED, content)"
-                )
-        finally:
-            conn.close()
+        with self._connect() as conn, conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS file_meta (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL)"
+            )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(code_fts)").fetchall()}
+            if cols and "start_line" not in cols:
+                # Migrate legacy unchunked schema cleanly
+                conn.execute("DROP TABLE code_fts")
+                conn.execute("DELETE FROM file_meta")
+            conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(path, start_line UNINDEXED, end_line UNINDEXED, content)"
+            )
 
     def refresh(self) -> int:
         """Incrementally update changed files and prune deleted files; returns count of updated files."""
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
         updated = 0
         seen: set[str] = set()
-        try:
+        with self._connect() as conn:
             conn.execute("PRAGMA busy_timeout = 5000")
             existing = dict(conn.execute("SELECT path, mtime_ns FROM file_meta").fetchall())
             with conn:
@@ -418,8 +421,6 @@ class IncrementalCodeIndex:
                 for rel in stale:
                     conn.execute("DELETE FROM code_fts WHERE path = ?", (rel,))
                     conn.execute("DELETE FROM file_meta WHERE path = ?", (rel,))
-        finally:
-            conn.close()
         return updated
 
     def search_chunks(self, query: str, limit: int = 5) -> list[tuple[str, int, int, str]]:
@@ -427,8 +428,7 @@ class IncrementalCodeIndex:
         safe_q = " OR ".join(t for t in query.split() if t.replace("_", "").isalnum())
         if not safe_q:
             return []
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
-        try:
+        with self._connect() as conn:
             conn.execute("PRAGMA busy_timeout = 5000")
             cur = conn.execute(
                 "SELECT path, start_line, end_line, content FROM code_fts "
@@ -436,8 +436,6 @@ class IncrementalCodeIndex:
                 (safe_q, limit),
             )
             return [(r[0], int(r[1]), int(r[2]), str(r[3])) for r in cur.fetchall()]
-        finally:
-            conn.close()
 
     def search(self, query: str, limit: int = 5) -> list[str]:
         """Search the persistent FTS5 index by BM25 and return unique ranked file paths."""

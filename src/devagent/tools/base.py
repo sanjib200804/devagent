@@ -83,6 +83,9 @@ class BaseTool(ABC):
     timeout_seconds: float | None = 60.0
     read_only: bool = True
 
+    def available_in(self, ctx: ToolContext) -> bool:
+        return not ctx.permissions.read_only or (self.read_only and self.permission == PermissionCategory.READ)
+
     @abstractmethod
     async def run(self, args: Any, ctx: ToolContext) -> ToolOutput: ...
 
@@ -132,6 +135,8 @@ class ToolRegistry:
             return ToolOutput(content=f"Unknown tool: {name}. {hint}", is_error=True,
                               metadata={"retry_with": "create_directory" if directory_alias else "discover_tools"})
 
+        if not tool.available_in(ctx):
+            return ToolOutput(content=f"Blocked by read-only sandbox mode: {name}.", is_error=True)
         try:
             validated = tool.args_schema.model_validate(raw_args)
         except ValidationError as exc:
@@ -191,7 +196,7 @@ class ToolRegistry:
                 msg = f"Permission denied for {name} ({tool.permission.value})."
                 if reason:
                     msg += f" User/policy feedback: {reason}"
-                return ToolOutput(content=msg, is_error=True)
+                return ToolOutput(content=msg, is_error=True, metadata={"permission_denied": True})
 
         try:
             snapshots: list[Path] = []
@@ -332,7 +337,7 @@ class DiscoverToolsTool(BaseTool):
         matches = _matching_tools(query, self.registry) - CORE_TOOL_NAMES
         candidates = [
             tool for tool in self.registry.list_tools()
-            if query and (tool.name in matches or query in tool.name.casefold()
+            if tool.available_in(ctx) and query and (tool.name in matches or query in tool.name.casefold()
                           or query in tool.description.casefold())
         ]
         candidates.sort(key=lambda tool: (

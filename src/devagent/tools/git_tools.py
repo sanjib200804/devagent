@@ -16,6 +16,8 @@ from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 async def run_git(args: list[str], cwd: Path) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         "git",
+        "--no-optional-locks",
+        "-c", "core.fsmonitor=false",
         *args,
         cwd=str(cwd),
         stdout=asyncio.subprocess.PIPE,
@@ -114,7 +116,9 @@ class GitShowTool(BaseTool):
     read_only = True
 
     async def run(self, args: GitShowArgs, ctx: ToolContext) -> ToolOutput:
-        code, out = await run_git(["show", "--stat", args.rev], ctx.workspace)
+        code, out = await run_git(
+            ["show", "--stat", "--no-ext-diff", "--no-textconv", "--end-of-options", args.rev], ctx.workspace
+        )
         return ToolOutput(content=out, is_error=(code != 0))
 
 

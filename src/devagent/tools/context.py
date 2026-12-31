@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing, nullcontext
 
 from pydantic import BaseModel, Field
 
@@ -22,9 +24,11 @@ class SearchCodeTool(BaseTool):
 
     async def run(self, args: SearchCodeArgs, ctx: ToolContext) -> ToolOutput:
         def search():
-            index = IncrementalCodeIndex(ctx.workspace)
-            index.refresh()
-            return index.search_chunks(args.query, limit=args.limit)
+            database = closing(sqlite3.connect(":memory:")) if ctx.permissions.read_only else nullcontext()
+            with database as connection:
+                index = IncrementalCodeIndex(ctx.workspace, connection=connection)
+                index.refresh()
+                return index.search_chunks(args.query, limit=args.limit)
 
         hits = await asyncio.to_thread(search)
         return ToolOutput(content="\n\n".join(

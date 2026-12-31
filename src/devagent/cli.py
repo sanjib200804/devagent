@@ -134,7 +134,7 @@ async def _handle_slash_command(
     cmd_line: str,
     engine: AgentEngine,
     cfg: devagentConfig,
-    store: SessionStore,
+    store: SessionStore | None,
     session_id: str,
     workspace: Path,
     checkpoints: CheckpointManager | None = None,
@@ -144,6 +144,17 @@ async def _handle_slash_command(
     parts = cmd_line.strip().split(maxsplit=1)
     cmd = parts[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if engine.ctx.permissions.read_only:
+        action = arg.split(maxsplit=1)[0].lower() if arg else ""
+        if (
+            cmd in {"/init", "/install", "/swarm", "/undo", "/rewind"}
+            or (cmd == "/memory" and action in {"add", "clear"})
+            or (cmd == "/mcp" and action in {"add", "remove"})
+            or (cmd == "/model" and action in {"add", "set"})
+        ):
+            console.print("[yellow]Blocked by read-only sandbox mode.[/yellow]")
+            return False, session_id
 
     if cmd == "/exit":
         return True, session_id
@@ -213,7 +224,9 @@ async def _handle_slash_command(
         engine.history.clear()
         console.print("[dim]Conversation history cleared.[/dim]")
     elif cmd == "/resume":
-        if not arg:
+        if store is None:
+            console.print("[yellow]Session storage is inside the read-only workspace.[/yellow]")
+        elif not arg:
             for s in store.list_sessions(10):
                 console.print(f"  {s.id} | {s.model_alias} | {s.updated_at}")
         else:
@@ -358,7 +371,7 @@ async def _handle_slash_command(
                         "[dim]Tip: Split large tasks with '|' or give a more specific file/scope.[/dim]"
                     )
     elif cmd == "/diff":
-        _, out = await run_git(["diff"], workspace)
+        _, out = await run_git(["diff", "--no-ext-diff", "--no-textconv"], workspace)
         render_diff_preview(out)
     elif cmd in ("/undo", "/rewind"):
         manager = engine.checkpoints
@@ -379,7 +392,8 @@ async def _handle_slash_command(
                 history_len = next((i for i in range(len(engine.history) - 1, -1, -1)
                                     if engine.history[i].role.value == "user"), len(engine.history))
             engine.history = engine.history[:history_len]
-            store.save_messages(session_id, engine.history)
+            if store is not None:
+                store.save_messages(session_id, engine.history)
             console.print("[yellow]Rewound last conversation turn.[/yellow]")
     else:
         custom_cmd = workspace / ".devagent" / "commands" / f"{cmd.lstrip('/')}.md"
@@ -393,7 +407,8 @@ async def _handle_slash_command(
                 terminal_ui.finish_task(result.final_text, result.status, result.usage)
             else:
                 console.print()
-            store.save_messages(session_id, engine.history)
+            if store is not None:
+                store.save_messages(session_id, engine.history)
         else:
             console.print(f"[red]Unknown command: {cmd}[/red]")
     return False, session_id
@@ -416,7 +431,7 @@ _DEFAULT_MODELS: dict[str, str] = {
 }
 
 
-def _interactive_setup_wizard() -> devagentConfig:
+def _interactive_setup_wizard(*, save: bool = True) -> devagentConfig:
     """Prompt the user to pick a provider, model, API key, and optional base URL."""
     providers = list(SUPPORTED_PROVIDERS.keys())
     console.print("\n[bold cyan]Welcome to devagent CLI — Provider Setup[/bold cyan]")
@@ -440,6 +455,8 @@ def _interactive_setup_wizard() -> devagentConfig:
     base_url = console.input("Base URL (optional, press Enter to skip): ").strip() or None
 
     mcfg = ModelConfig(provider=provider, model=model_id, api_key=api_key, base_url=base_url)
+    if not save:
+        return devagentConfig(models={alias_name: mcfg}, default_model=alias_name)
     user_cfg_path = _save_model_config(alias_name, mcfg, set_default=True)
     cfg = load_config()
     console.print(f"[green]Saved configuration to {user_cfg_path}[/green]\n")
@@ -482,9 +499,10 @@ async def _run_async(
     setup: bool = False,
     trust_workspace: bool = False,
 ) -> int:
+    read_only = sandbox_mode == "read-only"
     cfg = load_config(workspace, trust_workspace=trust_workspace)
     if setup or (not cfg.models and prompt is None):
-        cfg = _interactive_setup_wizard()
+        cfg = _interactive_setup_wizard(save=not read_only)
     alias, mcfg = cfg.get_model(model)
     primary_provider = LiteLLMAdapter(mcfg)
     fallback_chain: list[BaseProvider] = [primary_provider]
@@ -501,7 +519,7 @@ async def _run_async(
     registry.register(OrchestrateTasksTool(provider, registry))
 
     mcp_clients: list[MCPClient] = []
-    if cfg.trust_workspace and cfg.mcp_servers:
+    if not read_only and cfg.trust_workspace and cfg.mcp_servers:
         for srv_name, srv_cfg in cfg.mcp_servers.items():
             client = MCPClient(srv_name, srv_cfg)
             try:
@@ -525,7 +543,7 @@ async def _run_async(
     )
     ctx = ToolContext(workspace=workspace, permissions=perms, test_command=cfg.test_command,
                       lint_command=cfg.lint_command, typecheck_command=cfg.typecheck_command)
-    hooks = HookRunner(workspace, trust_workspace=cfg.trust_workspace)
+    hooks = HookRunner(workspace, trust_workspace=cfg.trust_workspace, enabled=not read_only)
     callbacks = AgentCallbacks(
         on_text=terminal_ui.on_text,
         on_tool_start=terminal_ui.on_tool_start,
@@ -533,10 +551,15 @@ async def _run_async(
         on_status=terminal_ui.on_status,
         on_response_reset=terminal_ui.reset_response if terminal_ui.can_retract_response else None,
     )
-    store = SessionStore()
+    session_path = (Path.home() / ".devagent" / "sessions.db").resolve()
+    store = None if read_only and session_path.is_relative_to(workspace.resolve()) else SessionStore()
 
     session_id = ""
-    if resume_id:
+    if store is None:
+        if resume_id or continue_last:
+            raise ValueError("Session storage is inside the read-only workspace.")
+        resumed_history = []
+    elif resume_id:
         info = store.get_session(resume_id)
         if info is None or Path(info.workspace).resolve() != workspace.resolve():
             raise ValueError("Session does not exist in this workspace.")
@@ -551,10 +574,10 @@ async def _run_async(
             resumed_history = []
     else:
         resumed_history = []
-    if not session_id:
+    if store is not None and not session_id:
         session_id = store.create_session(workspace, alias)
 
-    tracer = ExecutionTracer(workspace, session_id=session_id)
+    tracer = None if read_only else ExecutionTracer(workspace, session_id=session_id)
     effective_max_turns = cfg.max_turns if max_turns is None else max(0, max_turns)
     engine = AgentEngine(
         provider=provider,
@@ -578,6 +601,8 @@ async def _run_async(
 
     def _sync_session() -> None:
         nonlocal persisted_history, persisted_session
+        if store is None:
+            return
         current = [m.model_dump_json() for m in engine.history]
         if session_id == persisted_session and current[:len(persisted_history)] == persisted_history:
             new_msgs = engine.history[len(persisted_history):]
@@ -681,6 +706,8 @@ async def _run_async(
 
     @kb.add("c-g")
     def _open_editor(event: object) -> None:
+        if read_only:
+            return
         import os
         import subprocess
         import tempfile
@@ -712,6 +739,9 @@ async def _run_async(
         if not text:
             continue
         if text.startswith("!"):
+            if read_only:
+                console.print("[yellow]Blocked by read-only sandbox mode.[/yellow]")
+                continue
             shell_cmd = text[1:].strip()
             if shell_cmd:
                 proc = await asyncio.create_subprocess_shell(shell_cmd, cwd=str(workspace))
@@ -828,6 +858,8 @@ def main(
     if not ws.is_dir():
         raise typer.BadParameter("Workspace must be an existing directory.", param_hint="--workspace")
     if worktree:
+        if sandbox == "read-only":
+            raise typer.BadParameter("Worktrees require write access.", param_hint="--worktree")
         wt_dir = ws / ".devagent" / "worktrees" / worktree
         if not wt_dir.exists():
             wt_dir.parent.mkdir(parents=True, exist_ok=True)
