@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -32,6 +33,25 @@ from devagent.tools.context import ReadToolOutputTool
 class AgentMode(StrEnum):
     EXECUTION = "execution"
     PLAN = "plan"
+
+
+def _requested_root_folder(prompt: str) -> str | None:
+    """Recognize an explicitly named top-level folder for this turn."""
+    root = r"(?:(?:the|my|our|your|their)\s+)?(?:(?:workspace|project|repo(?:sitory)?)\s+)?root\b"
+    name = r"""(?:\./|/)?['"]?([\w-][\w.-]*)['"]?"""
+    location = rf"(?:at|in|under|inside|on)\s+{root}"
+    patterns = (
+        rf"\b(?:folder|directory)\s+(?:(?:called|named)\s+)?{name}\s+{location}",
+        rf"(?<![\w/\\]){name}\s+(?:folder|directory)\s+{location}",
+        rf"\b(?:folder|directory)\s+{location}\s+(?:called|named)\s+{name}",
+        rf"\b{root}\s+(?:folder|directory)\s+(?:called|named)\s+{name}",
+        r"\b(?:in|into|at)\s+/([\w-][\w.-]*)\s+(?:folder|directory)\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, prompt, re.IGNORECASE)
+        if match:
+            return match[1]
+    return None
 
 
 @dataclass
@@ -206,7 +226,10 @@ class AgentEngine:
             "use shell tools for builds, installs and verification. Read targeted line ranges.\n"
             "List source files with list_directory(path='src'), not ls/dir/Get-ChildItem. "
             "Create components with write_file(path='src/components/Name.jsx', content=...); it creates parents. "
-            "Use create_directory only for empty folders; there is no mkdir tool.\n"
+            "The workspace root is the directory shown above. For a root folder such as /taskmanager, "
+            "use create_directory(path='taskmanager') and put its files under taskmanager/. "
+            "Use create_directory only for empty folders. Each shell command starts at the workspace root. "
+            "Change directories only to run commands inside the intended project.\n"
             "Batch independent calls. Use todo_write for multi-step tasks. Work as one agent; "
             "delegate only independent investigations when necessary or explicitly requested.\n"
             "Inspect actual errors before retrying; never repeat failing calls unchanged. "
@@ -227,6 +250,7 @@ class AgentEngine:
         self.ctx.failed_commands.clear()
         self.ctx.edited_files = set()
         self.ctx.failed_tests = {}
+        self.ctx.root_folder = _requested_root_folder(user_prompt)
         if not self.shared_checkpoint or self.ctx.checkpoint is None:
             self.ctx.checkpoint = self.checkpoints.begin_turn()
             self.ctx.checkpoint.history_len = len(self.history)

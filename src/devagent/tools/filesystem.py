@@ -89,7 +89,10 @@ class CreateFileTool(WriteFileTool):
 
 
 class CreateDirectoryArgs(BaseModel):
-    path: str = Field(min_length=1, description="Workspace-relative directory path; spaces and parentheses are literal.")
+    path: str = Field(
+        min_length=1,
+        description="Use 'taskmanager' for a workspace-root folder or 'coffee/taskmanager' for a folder inside coffee.",
+    )
 
 
 class CreateDirectoryTool(BaseTool):

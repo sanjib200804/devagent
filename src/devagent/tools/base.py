@@ -38,6 +38,7 @@ class ToolContext:
     failed_commands: dict[tuple[str, float], ToolOutput] = field(default_factory=dict)
     edited_files: set[Path] = field(default_factory=set)
     failed_tests: dict[tuple[str, ...], ToolOutput] = field(default_factory=dict)
+    root_folder: str | None = None
 
 
 FILE_EDIT_TOOLS = frozenset({"write_file", "create_file", "edit_file", "edit_file_lines",
@@ -139,6 +140,9 @@ class ToolRegistry:
 
         if not tool.available_in(ctx):
             return ToolOutput(content=f"Blocked by read-only sandbox mode: {name}.", is_error=True)
+        if name == "create_directory" and ctx.root_folder and raw_args.get("path") == f"/{ctx.root_folder}":
+            # Only the exact folder requested at the workspace root can use this shorthand.
+            raw_args = {**raw_args, "path": ctx.root_folder}
         try:
             validated = tool.args_schema.model_validate(raw_args)
         except ValidationError as exc:
@@ -160,6 +164,22 @@ class ToolRegistry:
 
         paths = tool_paths(validated.model_dump())
         try:
+            if ctx.root_folder and name in WORKSPACE_WRITE_TOOLS:
+                folder = os.path.normcase(ctx.root_folder)
+                for target in paths:
+                    relative = resolve_workspace_path(ctx.workspace, target).relative_to(ctx.workspace.resolve())
+                    parts = [os.path.normcase(part) for part in relative.parts]
+                    if folder in parts[1:] and parts[0] != folder:
+                        correction = (
+                            f"Use create_directory(path='{ctx.root_folder}')."
+                            if name == "create_directory"
+                            else f"Start this path with '{ctx.root_folder}/'."
+                        )
+                        return ToolOutput(
+                            content=f"The requested folder '{ctx.root_folder}' belongs at the workspace root. "
+                            f"{correction}",
+                            is_error=True, metadata={"retry_with": name},
+                        )
             if (ctx.owned_files is not None and not tool.read_only
                     and (name not in WORKSPACE_WRITE_TOOLS or not paths or not all(owns_path(ctx, p) for p in paths))):
                 return ToolOutput(content="Blocked: tool writes outside this worker's owned_files. Run verification in the parent agent.", is_error=True)

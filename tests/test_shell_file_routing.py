@@ -21,6 +21,12 @@ from devagent.tools import ToolContext, build_default_registry
     ("pwsh.exe", "npm test && npm run build", ()),
     (None, """node -e "console.log('a && b | tail -20')" # ||""", ()),
     (None, "Set-Location -LiteralPath 'coffee' -ErrorAction Stop; npm test 2>&1 | Select-Object -Last 20", ()),
+    (None, "Set-Location -LiteralPath 'coffee' -ErrorAction Stop; if (-not (Test-Path './taskmanager')) "
+           "{ mkdir taskmanager } ; Get-ChildItem ./taskmanager", ("create_directory", "workspace root")),
+    (None, "cd coffee; New-Item -ItemType Directory -Path 'taskmanager'", ("create_directory",)),
+    (None, "pushd coffee; MD taskmanager", ("create_directory",)),
+    (None, "Set-Location 'coffee'; node -e \"console.log('mkdir taskmanager')\" # ; mkdir test", ()),
+    (None, "if (-not (Test-Path './taskmanager')) { mkdir taskmanager }; Get-ChildItem ./taskmanager", ()),
 ])
 async def test_powershell_compatibility_before_approval(tmp_path, pwsh, command, expected):
     approval = AsyncMock(return_value=True)
@@ -56,6 +62,50 @@ async def test_shell_file_operations_never_prompt_or_spawn(tmp_path, command):
     assert "list_directory" in output.content or "create_directory" in output.content
     approval.assert_not_awaited()
     run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("prompt", "target"), [
+    ("Create a folder named taskmanager in the workspace root", "taskmanager"),
+    ("Create a React app in /taskmanager folder in the root", "/taskmanager"),
+    ("Create the taskmanager directory at the project root", "./taskmanager"),
+])
+async def test_root_folder_request_rejects_nested_targets_before_approval(tmp_path, prompt, target):
+    (tmp_path / "coffee").mkdir()
+    approval = AsyncMock(return_value=True)
+    provider = MockProvider([
+        LLMResponse(tool_calls=[ToolCall(id="shell", name="execute_command", arguments={
+            "command": "Set-Location -LiteralPath 'coffee' -ErrorAction Stop; "
+                       "if (-not (Test-Path './taskmanager')) { mkdir taskmanager }; Get-ChildItem ./taskmanager",
+        })]),
+        LLMResponse(tool_calls=[ToolCall(id="nested", name="create_directory",
+                                        arguments={"path": "coffee/taskmanager"})]),
+        LLMResponse(tool_calls=[ToolCall(id="root", name="create_directory", arguments={"path": target})]),
+        LLMResponse(content="Created taskmanager."),
+    ])
+    engine = AgentEngine(provider, build_default_registry(), ToolContext(tmp_path, PermissionManager(approval_callback=approval)))
+    with (patch("devagent.tools.terminal.sys.platform", "win32"),
+          patch("devagent.tools.terminal._run_shell", new_callable=AsyncMock) as run):
+        result = await engine.run(prompt)
+    assert result.status == "completed"
+    run.assert_not_awaited()
+    assert [call.args[2] for call in approval.await_args_list] == [target.removeprefix("/")]
+    assert (tmp_path / "taskmanager").is_dir()
+    assert not (tmp_path / "coffee" / "taskmanager").exists()
+    assert "create_directory(path='taskmanager')" in provider.calls[1][-1].content
+
+
+async def test_root_folder_request_does_not_affect_later_nested_request(tmp_path):
+    provider = MockProvider([
+        LLMResponse(tool_calls=[ToolCall(id="first", name="create_directory", arguments={"path": "taskmanager"})]),
+        LLMResponse(content="Created."),
+        LLMResponse(tool_calls=[ToolCall(id="second", name="create_directory", arguments={"path": "coffee/taskmanager"})]),
+        LLMResponse(content="Created."),
+    ])
+    engine = AgentEngine(provider, build_default_registry(), ToolContext(tmp_path, PermissionManager(auto_approve_all=True)))
+    await engine.run("Create the taskmanager folder at the workspace root")
+    result = await engine.run("Create a taskmanager folder inside coffee")
+    assert result.status == "completed"
+    assert (tmp_path / "coffee" / "taskmanager").is_dir()
 
 
 async def test_directory_tool_handles_spaces_and_parentheses(tmp_path):

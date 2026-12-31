@@ -61,7 +61,8 @@ def shell_guidance() -> str:
         return f"Host shell is {label}."
     return (
         f"Host shell is {label}. Submit PowerShell commands directly. "
-        "For a subfolder use Set-Location -LiteralPath 'coffee' -ErrorAction Stop; npm run build. "
+        "Each command starts at the workspace root. For a build inside an existing project use "
+        "Set-Location -LiteralPath 'project-folder' -ErrorAction Stop; npm run build. "
         "Use this form on both versions. Windows PowerShell 5.1 rejects && and ||. "
         "For the last 20 lines use 2>&1 | Select-Object -Last 20 instead of tail. "
         "Use Select-Object -First 20 for head and Get-Command for which. "
@@ -76,13 +77,17 @@ _POWERSHELL_LITERALS = re.compile(
 )
 
 
+_LOCATION_CHANGE = re.compile(r"(?i)(?:^|[;{}\r\n|&])\s*(?:cd|chdir|sl|set-location|push-location|pushd)\b")
+_DIRECTORY_COMMAND = re.compile(r"(?i)(?:^|[;{}\r\n|&])\s*(?:&\s*)?(?:mkdir|md|new-item)\b")
+
+
 def _powershell_hint(command: str) -> str | None:
     syntax = _POWERSHELL_LITERALS.sub(" ", command)
     hints = []
     if re.search(r"&&|\|\|", syntax) and not shutil.which("pwsh"):
         hints.append(
             "Windows PowerShell 5.1 rejects && and ||. For a directory change use "
-            "Set-Location -LiteralPath 'coffee' -ErrorAction Stop; <command>. "
+            "Set-Location -LiteralPath 'project-folder' -ErrorAction Stop; <command>. "
             "For conditional execution use if ($?) or if (-not $?)."
         )
     pipeline = re.search(r"\|\s*(tail|head)(?=\s|$)(?:\s+-(?:n\s*)?(\d+))?", syntax, re.IGNORECASE)
@@ -190,7 +195,8 @@ class ExecuteCommandTool(ShellTool):
         "Execute a non-interactive shell command in the workspace (stdin is closed; CI=1, npm_config_yes=true). "
         "Do NOT use this for listing files, reading files, searching text, or writing files — "
         "use list_directory, read_file, search_files, search_content, write_file, edit_file, or apply_patch instead. "
-        "On Windows use PowerShell, e.g. Set-Location -LiteralPath 'coffee' -ErrorAction Stop; npm run build. "
+        "For a new root project, run the scaffolder from the workspace root with its folder name. "
+        "On Windows use PowerShell, e.g. Set-Location -LiteralPath 'project-folder' -ErrorAction Stop; npm run build. "
         "Avoid && and || on PowerShell 5.1. Use | Select-Object -Last 20 instead of | tail -20. "
         "Reserve this for builds, package installs, tests, git, or one-shot toolchain checks (e.g. 'node -v; npm -v')."
     )
@@ -201,6 +207,17 @@ class ExecuteCommandTool(ShellTool):
 
     def preflight(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput | None:
         command = args.command.strip()
+        if sys.platform == "win32":
+            syntax = _POWERSHELL_LITERALS.sub(" ", command)
+            change = _LOCATION_CHANGE.search(syntax)
+            if change and _DIRECTORY_COMMAND.search(syntax, change.end()):
+                target = ctx.root_folder or "folder-name"
+                return ToolOutput(
+                    content="Changing location makes relative folders resolve inside that directory. "
+                    f"For a folder at the workspace root use create_directory(path='{target}'). "
+                    "For a nested folder pass its full workspace-relative path. Use list_directory to inspect it.",
+                    is_error=True, metadata={"retry_with": "create_directory"},
+                )
         match = re.match(r"^(?:&\s*)?([A-Za-z][\w.-]*)\b", command)
         executable = match.group(1).casefold().removesuffix(".exe") if match else ""
         replacements = {
