@@ -11,6 +11,33 @@ from devagent.security.permissions import PermissionManager
 from devagent.tools import ToolContext, build_default_registry
 
 
+@pytest.mark.parametrize(("pwsh", "command", "expected"), [
+    (None, "cd coffee && npx create-react-app . --template typescript 2>&1 | tail -20",
+     ("Windows PowerShell 5.1", "Select-Object -Last 20")),
+    (None, "cd coffee; npx create-react-app . --template typescript 2>&1 | tail -30",
+     ("Select-Object -Last 30",)),
+    (None, "npm test || npm run build", ("Windows PowerShell 5.1",)),
+    ("pwsh.exe", "npm test && npm run build | head -n 5", ("Select-Object -First 5",)),
+    ("pwsh.exe", "npm test && npm run build", ()),
+    (None, """node -e "console.log('a && b | tail -20')" # ||""", ()),
+    (None, "Set-Location -LiteralPath 'coffee' -ErrorAction Stop; npm test 2>&1 | Select-Object -Last 20", ()),
+])
+async def test_powershell_compatibility_before_approval(tmp_path, pwsh, command, expected):
+    approval = AsyncMock(return_value=True)
+    ctx = ToolContext(tmp_path, PermissionManager(approval_callback=approval))
+    registry = build_default_registry()
+    with (
+        patch("devagent.tools.terminal.sys.platform", "win32"),
+        patch("devagent.tools.terminal.shutil.which", side_effect={"pwsh": pwsh}.get),
+        patch("devagent.tools.terminal._run_shell", new_callable=AsyncMock, return_value=(0, "ok")) as run,
+    ):
+        output = await registry.execute("execute_command", {"command": command}, ctx)
+    assert output.is_error == bool(expected)
+    for hint in expected:
+        assert hint in output.content
+    assert approval.await_count == run.await_count == int(not expected)
+
+
 @pytest.mark.parametrize("command", [
     r"ls -la E:\New folder (2)\react_project\src",
     r"Get-ChildItem -Path E:\New folder (2)\react_project\src",

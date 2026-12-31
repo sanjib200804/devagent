@@ -12,6 +12,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -25,9 +26,8 @@ from devagent.tools.base import BaseTool, ToolContext, ToolOutput
 def _shell_argv(command: str) -> list[str]:
     """Return platform-appropriate shell argv matching the agent system prompt."""
     if sys.platform == "win32":
-        shell_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
         return [
-            shell_exe,
+            shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe",
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
@@ -53,6 +53,47 @@ def _shell_label() -> str:
         pwsh = shutil.which("pwsh")
         return f"PowerShell 7 ({pwsh})" if pwsh else "Windows PowerShell 5.1"
     return "POSIX sh"
+
+
+def shell_guidance() -> str:
+    label = _shell_label()
+    if sys.platform != "win32":
+        return f"Host shell is {label}."
+    return (
+        f"Host shell is {label}. Submit PowerShell commands directly. "
+        "For a subfolder use Set-Location -LiteralPath 'coffee' -ErrorAction Stop; npm run build. "
+        "Use this form on both versions. Windows PowerShell 5.1 rejects && and ||. "
+        "For the last 20 lines use 2>&1 | Select-Object -Last 20 instead of tail. "
+        "Use Select-Object -First 20 for head and Get-Command for which. "
+        "Quote paths containing spaces or parentheses with single quotes. "
+        "Use file tools for listing, reading and searching files."
+    )
+
+
+# Ignore literal text, escaped characters and comments when checking shell operators.
+_POWERSHELL_LITERALS = re.compile(
+    r"""'(?:[^']|'')*'|"(?:`.|[^"`])*"|`.|<#[\s\S]*?#>|(?<!\S)#[^\r\n]*"""
+)
+
+
+def _powershell_hint(command: str) -> str | None:
+    syntax = _POWERSHELL_LITERALS.sub(" ", command)
+    hints = []
+    if re.search(r"&&|\|\|", syntax) and not shutil.which("pwsh"):
+        hints.append(
+            "Windows PowerShell 5.1 rejects && and ||. For a directory change use "
+            "Set-Location -LiteralPath 'coffee' -ErrorAction Stop; <command>. "
+            "For conditional execution use if ($?) or if (-not $?)."
+        )
+    pipeline = re.search(r"\|\s*(tail|head)(?=\s|$)(?:\s+-(?:n\s*)?(\d+))?", syntax, re.IGNORECASE)
+    if pipeline and not shutil.which(pipeline[1]):
+        direction = "Last" if pipeline[1].lower() == "tail" else "First"
+        count = pipeline[2] or "10"
+        hints.append(
+            f"Use | Select-Object -{direction} {count} for PowerShell output. "
+            "For native commands preserve the exit code with ; exit $LASTEXITCODE."
+        )
+    return " ".join(hints) or None
 
 
 async def _run_shell(
@@ -133,13 +174,23 @@ class CommandArgs(BaseModel):
         return min(max(val, 1.0), 300.0)
 
 
-class ExecuteCommandTool(BaseTool):
+class ShellTool(BaseTool):
+    def preflight(self, args: Any, ctx: ToolContext) -> ToolOutput | None:
+        if args.command and sys.platform == "win32":
+            hint = _powershell_hint(args.command)
+            if hint:
+                return ToolOutput(content=hint, is_error=True, metadata={"retry_with": self.name})
+        return None
+
+
+class ExecuteCommandTool(ShellTool):
     name = "execute_command"
     description = (
         "Execute a non-interactive shell command in the workspace (stdin is closed; CI=1, npm_config_yes=true). "
         "Do NOT use this for listing files, reading files, searching text, or writing files — "
         "use list_directory, read_file, search_files, search_content, write_file, edit_file, or apply_patch instead. "
-        "On Windows PowerShell 5.1, chain commands with ';' (never '&&' or '||'), and never use 'which', 'ls -la', 'cat', 'grep', or wrap inside 'powershell -Command'. "
+        "On Windows use PowerShell, e.g. Set-Location -LiteralPath 'coffee' -ErrorAction Stop; npm run build. "
+        "Avoid && and || on PowerShell 5.1. Use | Select-Object -Last 20 instead of | tail -20. "
         "Reserve this for builds, package installs, tests, git, or one-shot toolchain checks (e.g. 'node -v; npm -v')."
     )
     args_schema = CommandArgs
@@ -179,7 +230,9 @@ class ExecuteCommandTool(BaseTool):
                                   "or enclose the absolute path in single quotes, escaping a literal quote as two single quotes.",
                                   is_error=True, metadata={"retry_with": "execute_command"})
         ok, reason = validate_command(command)
-        return None if ok else ToolOutput(content=reason, is_error=True)
+        if not ok:
+            return ToolOutput(content=reason, is_error=True)
+        return super().preflight(args, ctx)
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolOutput:
         code, out = await _run_shell(
@@ -245,7 +298,7 @@ class OptionalCmdArgs(BaseModel):
     command: str | None = None
 
 
-class ExecuteTestsTool(BaseTool):
+class ExecuteTestsTool(ShellTool):
     name = "execute_tests"
     description = "Run the project's test suite (defaults to pytest)."
     args_schema = OptionalCmdArgs
@@ -261,7 +314,7 @@ class ExecuteTestsTool(BaseTool):
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
-class ExecuteLinterTool(BaseTool):
+class ExecuteLinterTool(ShellTool):
     name = "execute_linter"
     description = "Run the project's linter (defaults to ruff check)."
     args_schema = OptionalCmdArgs
@@ -277,7 +330,7 @@ class ExecuteLinterTool(BaseTool):
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
-class ExecuteTypecheckTool(BaseTool):
+class ExecuteTypecheckTool(ShellTool):
     name = "execute_typecheck"
     description = "Run static type checking (e.g. mypy or pyright)."
     args_schema = OptionalCmdArgs
@@ -293,7 +346,7 @@ class ExecuteTypecheckTool(BaseTool):
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
-class ExecuteBuildTool(BaseTool):
+class ExecuteBuildTool(ShellTool):
     name = "execute_build"
     description = "Run the project's build command."
     args_schema = CommandArgs
@@ -308,7 +361,7 @@ class ExecuteBuildTool(BaseTool):
         return ToolOutput(content=f"[exit_code={code}]\n{out}".strip(), is_error=(code != 0))
 
 
-class StartBackgroundProcessTool(BaseTool):
+class StartBackgroundProcessTool(ShellTool):
     name = "start_background_process"
     description = "Start a long-running command (e.g. dev server) in the background and return its PID."
     args_schema = CommandArgs
